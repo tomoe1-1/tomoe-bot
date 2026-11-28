@@ -4,7 +4,7 @@
   <strong>阴阳师智能工作台 · <code>tomoe-ai</code> 独立 Windows 桌面客户端（Flutter）</strong><br/>
   中文对话优先 · 43 任务液态神经网络（Liquid CfC） · 本地 ONNX PP-OCRv6 + OpenCV 视觉融合 · 多实例调度 · 协同进化与热更新
 </p>
-
+> 交流Q群 878757359
 > 当前版本：**`0.7.1+29`**（Windows 10 / 11 x64）  
 > 配套后端引擎仓库：[**tomoe1-1/tomoe-ai**](https://github.com/tomoe1-1/tomoe-ai)
 
