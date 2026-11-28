@@ -1677,7 +1677,7 @@ class _WorkbenchState extends State<Workbench> {
                               dropdownColor: const Color(0xF212161E),
                               borderRadius: BorderRadius.circular(12),
                               icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: kTomoeMuted),
-                              style: const TextStyle(fontSize: 13, color: kTomoeText),
+                              style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontSize: 13, color: kTomoeText),
                               items: [10, 20, 45, 50, 100]
                                   .map((i) => DropdownMenuItem(
                                         value: i,
@@ -1794,7 +1794,7 @@ class _WorkbenchState extends State<Workbench> {
                                   border: Border.all(color: const Color(0x555EC8E8)),
                                 ),
                                 child: Text(
-                                  '本地视觉：$ocrVer${cvVer.isNotEmpty ? ' + OpenCV $cvVer' : ''}（已脱离 OAS 22268）',
+                                  '本地视觉：$ocrVer${cvVer.isNotEmpty ? ' + OpenCV $cvVer' : ''}（本地独立引擎）',
                                   style: const TextStyle(fontSize: 11, color: kTomoeCyanSoft),
                                 ),
                               ),
@@ -1892,7 +1892,7 @@ class _WorkbenchState extends State<Workbench> {
                                     (rawSupportNote.contains('NO_DATA') ||
                                         rawSupportNote.contains('THIN') ||
                                         rawSupportNote.contains('NEEDS_WORK')))
-                                ? '液态小模型已就绪（${cfcGradeLabel(cfcGrade)}${cfcProv.isNotEmpty ? ' · $cfcProv' : ''}），优先本地 CfC 小模型执行，未知界面由 OAS 规则 + 大模型兜底'
+                                ? '液态小模型已就绪（${cfcGradeLabel(cfcGrade)}${cfcProv.isNotEmpty ? ' · $cfcProv' : ''}），优先本地 CfC 小模型执行，未知界面由规则与大模型兜底'
                                 : rawSupportNote;
                             return Card(
                               child: ListTile(
@@ -2046,11 +2046,11 @@ class _WorkbenchState extends State<Workbench> {
                   Text('控制端：${api.controlBase}（$connection）', style: const TextStyle(fontSize: 12)),
                   Text('对话网关：${api.base}（${modelReady ? '在线' : '离线'}）', style: const TextStyle(fontSize: 12)),
                   if (modes.isNotEmpty) Text('运行模式：$modes', style: const TextStyle(fontSize: 12)),
-                  Text('原生 De-OAS 模式：${nativeOk ? '可用' : '未知'}', style: const TextStyle(fontSize: 12)),
+                  Text('原生本地模式：${nativeOk ? '可用' : '未知'}', style: const TextStyle(fontSize: 12)),
                   Text('原生定时总开关：${schedEnabled ? '开启' : '关闭（默认安全）'}', style: const TextStyle(fontSize: 12)),
                   Text(
                     ocrIntegrated
-                        ? '本地视觉 OCR+OpenCV：${ocrVer.isNotEmpty ? ocrVer : 'PP-OCRv6'}${cvVer.isNotEmpty ? ' + OpenCV $cvVer' : ''}（免 OAS 22268）'
+                        ? '本地视觉 OCR+OpenCV：${ocrVer.isNotEmpty ? ocrVer : 'PP-OCRv6'}${cvVer.isNotEmpty ? ' + OpenCV $cvVer' : ''}（内置引擎）'
                         : '本地视觉 OCR+OpenCV：未检测到集成接口',
                     style: TextStyle(
                       fontSize: 12,
@@ -2060,8 +2060,7 @@ class _WorkbenchState extends State<Workbench> {
                   if (updateStatus['installed'] is Map)
                     Text(
                       '引擎版本：v${(updateStatus['installed'] as Map)['version'] ?? '1.0.0'}'
-                      ' · 模型 ${(updateStatus['installed'] as Map)['models_version'] ?? '—'}'
-                      '${(updateStatus['installed'] as Map)['zero_source'] == true ? '（无源码版）' : ''}',
+                      ' · 模型 ${(updateStatus['installed'] as Map)['models_version'] ?? '—'}',
                       style: const TextStyle(fontSize: 12, color: Colors.white70),
                     ),
                 ],

@@ -487,7 +487,7 @@ void main() {
       await tester.tap(find.text('本地视觉 · OCR'));
       await tester.pumpAndSettle();
       expect(find.textContaining('本地集成 ONNX PP-OCRv6 + OpenCV 融合引擎'), findsOneWidget);
-      expect(find.text('已彻底脱离 OAS 22268'), findsOneWidget);
+      expect(find.text('独立本地视觉引擎'), findsOneWidget);
       expect(find.text('PP-OCRv6_medium'), findsOneWidget);
       expect(find.text('18750 字'), findsOneWidget);
 

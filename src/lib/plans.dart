@@ -1104,7 +1104,7 @@ class _PlansState extends State<Plans> {
                   borderSide: const BorderSide(color: kTomoeLine),
                 ),
               ),
-              style: const TextStyle(fontSize: 12, color: Colors.white),
+              style: DefaultTextStyle.of(context).style.copyWith(fontSize: 12, color: Colors.white),
               dropdownColor: const Color(0xFF121C26),
               items: const [
                 DropdownMenuItem(

@@ -812,7 +812,7 @@ class LearningPanelState extends State<LearningPanel> {
                       const Chip(
                         visualDensity: VisualDensity.compact,
                         backgroundColor: Color(0x2A5EC8E8),
-                        label: Text('已彻底脱离 OAS 22268'),
+                        label: Text('独立本地视觉引擎'),
                       ),
                   ],
                 ),
@@ -1221,7 +1221,7 @@ class LearningPanelState extends State<LearningPanel> {
                     _kv('一层 · 本地小模型', '置信度 ≥ ${hybridPolicy['local_confidence_threshold'] ?? 0.7} + 已学过 + 画面可点'),
                     _kv('二层 · 免费大模型', '仅选离散候选 · 禁止坐标 · 禁代理直连（${llm['proxy'] ?? 'disabled'}）· 额度用完自动换模'),
                     _kv('三层 · 人工接管', '选不出或无安全候选即停下等人（${hybridTierLabel('${llm['on_no_selection'] ?? 'stop_wait_human'}')}）'),
-                    _kv('回灌归档规则', learningPolicy['archive_only_success'] == false ? '未启用' : '仅成功步骤按 OAS 格式归档 · 失败不记 · 坐标只取本地模板'),
+                    _kv('回灌归档规则', learningPolicy['archive_only_success'] == false ? '未启用' : '仅成功步骤标准归档 · 失败不记 · 坐标只取本地模板'),
                   ],
                 ),
               ],
@@ -1816,7 +1816,6 @@ class LearningPanelState extends State<LearningPanel> {
                   children: [
                     _kv('当前版本', 'v${installed['version'] ?? '1.0.0'}'),
                     _kv('模型版本', '${installed['models_version'] ?? '—'}'),
-                    _kv('源码保护', installed['zero_source'] == true ? '无源码二进制版' : '标准运行版'),
                     _kv('可回滚备份', '${backups.length} 份'),
                   ],
                 ),
