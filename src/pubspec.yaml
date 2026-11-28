@@ -1,0 +1,47 @@
+name: tomoe_bot
+description: Tomoe model desktop workbench, based on the OASX Flutter shell.
+publish_to: none
+version: 0.7.1+29
+environment:
+  sdk: '>=3.9.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  window_manager: ^0.4.2
+  file_picker: ^8.0.7
+  chinese_font_library: ^1.2.0
+  google_fonts: ^9.0.0
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/scene-mascot-atlas.png
+    - assets/scene-strokes.json
+    - assets/scene-original.png
+    - assets/scene-original-strokes.json
+    - assets/scene-hero-blink.png
+    - assets/scene-original-blink.png
+    - assets/tomoe-hair-clean.png
+    - assets/tomoe-hair-layer.png
+    - assets/blue-hair-clean.png
+    - assets/blue-hair-layer.png
+    - assets/tomoe-ink-jade.png
+    - assets/tomoe-ink-jade-half.png
+    - assets/tomoe-ink-jade-blink.png
+    - assets/tomoe-ink-jade-strokes.json
+    - assets/scene-blue.png
+    - assets/scene-blue-half.png
+    - assets/scene-blue-blink.png
+    - assets/scene-blue-strokes.json
+    - assets/scene-hero.png
+    - assets/scene-wire.png
+    - assets/scene-mascot.png
+    - assets/wire.png
+    - assets/brand-mark.png
+    - assets/chat_wallpaper.png
+  fonts:
+    - family: LatoLato
+      fonts:
+        - asset: assets/Lato-Regular.ttf

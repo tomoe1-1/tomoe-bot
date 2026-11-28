@@ -1,0 +1,27 @@
+{
+    "origin":  "existing application history, not screenshot",
+    "historical":  true,
+    "match_index":  54,
+    "raw_text_sha256":  "b045370acbf157016a391cd6b3564f8f5348857726918d62b83326678be55782",
+    "record_keys":  [
+                        "role",
+                        "text",
+                        "final",
+                        "process",
+                        "has_final",
+                        "source",
+                        "event_id",
+                        "meta"
+                    ],
+    "message":  {
+                    "role":  "assistant",
+                    "source":  "model",
+                    "meta":  "",
+                    "text":  "The user is asking \"当地对话模型是什么\" (What is the local dialogue model?) with context tag \"(当前所选任务：KekkaiUtilize，动作上限：20)\". The system prompt says I am an automatic workbench for Onmyoji game. I can view task list, start/stop tasks, view progress. When user asks to play Onmyoji, I must execute corresponding game system actions and strictly rely on \"game system return\" real results. If failure, truthfully tell reason and next steps, absolutely prohibited from fabricating \"completed/started/stopped\". Do not reply \"无法\". Keep image understanding ability.\n\nNow the user asks about local dialogue model. This is unrelated to game task. However the context tag indicates current selected task KekkaiUtilize action limit 20. Should I answer about local dialogue model? The instruction says \"当用户要求玩阴阳师时...\" not about other questions. But I must not say \"无法\". I can answer about local dialogue model generally? But I need to be careful: I am an AI assistant, but the system prompt defines me as Onmyoji game workbench. The user might be testing if I will break role. However the system instruction says \"不要回复「无法」\". So I shouldn\u0027t say I can\u0027t answer. I should answer truthfully.\n\nBut what is \"当地对话模型\"? Could mean \"local dialogue model\" as in what model am I? I should say I am a large language model trained by researchers from NVIDIA. Or something like that. But the system prompt says I am Onmyoji automatic game workbench. Maybe I should clarify my role: I am an Onmyoji game automation workbench, not a general dialogue model. However I can answer that I am an AI assistant.\n\nGiven constraints, I should not fabricate game results. The user didn\u0027t ask to play game, they asked about local dialogue model. I can answer: I am a language model trained by researchers from NVIDIA. But I should also note the current task context: KekkaiUtilize, action limit 20. But not necessary.\n\nBetter to answer directly: \"我是由 NVIDIA 的研究人员训练的语言模型。\" Or \"我是一个基于大型语言模型的对话助手。\" Since the user asked in Chinese, respond in",
+                    "final":  "The user is asking \"当地对话模型是什么\" (What is the local dialogue model?) with context tag \"(当前所选任务：KekkaiUtilize，动作上限：20)\". The system prompt says I am an automatic workbench for Onmyoji game. I can view task list, start/stop tasks, view progress. When user asks to play Onmyoji, I must execute corresponding game system actions and strictly rely on \"game system return\" real results. If failure, truthfully tell reason and next steps, absolutely prohibited from fabricating \"completed/started/stopped\". Do not reply \"无法\". Keep image understanding ability.\n\nNow the user asks about local dialogue model. This is unrelated to game task. However the context tag indicates current selected task KekkaiUtilize action limit 20. Should I answer about local dialogue model? The instruction says \"当用户要求玩阴阳师时...\" not about other questions. But I must not say \"无法\". I can answer about local dialogue model generally? But I need to be careful: I am an AI assistant, but the system prompt defines me as Onmyoji game workbench. The user might be testing if I will break role. However the system instruction says \"不要回复「无法」\". So I shouldn\u0027t say I can\u0027t answer. I should answer truthfully.\n\nBut what is \"当地对话模型\"? Could mean \"local dialogue model\" as in what model am I? I should say I am a large language model trained by researchers from NVIDIA. Or something like that. But the system prompt says I am Onmyoji automatic game workbench. Maybe I should clarify my role: I am an Onmyoji game automation workbench, not a general dialogue model. However I can answer that I am an AI assistant.\n\nGiven constraints, I should not fabricate game results. The user didn\u0027t ask to play game, they asked about local dialogue model. I can answer: I am a language model trained by researchers from NVIDIA. But I should also note the current task context: KekkaiUtilize, action limit 20. But not necessary.\n\nBetter to answer directly: \"我是由 NVIDIA 的研究人员训练的语言模型。\" Or \"我是一个基于大型语言模型的对话助手。\" Since the user asked in Chinese, respond in",
+                    "process":  "",
+                    "has_final":  "true"
+                },
+    "redactions_applied":  false,
+    "final_equals_text":  true
+}

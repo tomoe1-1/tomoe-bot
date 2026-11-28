@@ -1,0 +1,36 @@
+# Flutter / Dart build & tool caches
+src/build/
+src/.dart_tool/
+src/.flutter-plugins
+src/.flutter-plugins-dependencies
+src/windows/flutter/ephemeral/
+*.iml
+.idea/
+.vscode/
+
+# Runtime binaries, packages, backups & local user state
+dist/
+backups/
+*.exe
+*.dll
+*.so
+*.zip
+*.log
+*.lock
+*.tmp
+*.bak*
+__pycache__/
+*.pyc
+
+# Local user data & secrets (never commit)
+tomoe-bot-state.json
+oasx-scheduler.json
+chat-context-*.json
+automation.json
+operation-skills.json
+task-agent.json
+play_progress.json
+deployment.json
+.env
+*secret*
+*token*
