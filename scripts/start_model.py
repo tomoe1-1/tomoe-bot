@@ -40,7 +40,7 @@ def healthy():
         if status not in ('ok', 'degraded'):
             return False
         provider = str(data.get('provider') or '').lower()
-        if provider in ('kilo', 'ofm'):
+        if provider in ('kilo', 'ofm', 'openai', 'custom'):
             return True
         model = str(data.get('model') or '')
         if model == 'Qwen3-VL-2B-Instruct':

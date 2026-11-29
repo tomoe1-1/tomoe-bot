@@ -9,6 +9,7 @@ import 'api.dart';
 import 'chat_content.dart';
 import 'goal_panel.dart';
 import 'learning_panel.dart';
+import 'llm_settings_dialog.dart';
 import 'theme.dart';
 import 'boot.dart';
 import 'plans.dart';
@@ -95,6 +96,7 @@ class _WorkbenchState extends State<Workbench> {
   bool characterMotion = true;
   bool preferChineseReply = true;
   bool autoRunMode = false;
+  bool agentToolsMode = true;
 
   void playMascotForm() {
     if (!mounted) return;
@@ -114,6 +116,7 @@ class _WorkbenchState extends State<Workbench> {
   Map<String, dynamic> botPermissions = {};
   Map<String, dynamic> ocrHealth = {};
   Map<String, dynamic> updateStatus = {};
+  Map<String, dynamic> llmConfig = {};
   String? customControlBase;
   List<Map<String, dynamic>> tasks = [];
   int page = 0, limit = 45;
@@ -176,6 +179,7 @@ class _WorkbenchState extends State<Workbench> {
         characterMotion = saved['character_motion'] is bool ? saved['character_motion'] as bool : true;
         preferChineseReply = saved['prefer_chinese_reply'] is bool ? saved['prefer_chinese_reply'] as bool : true;
         autoRunMode = saved['auto_run_mode'] is bool ? saved['auto_run_mode'] as bool : false;
+        agentToolsMode = saved['agent_tools_mode'] is bool ? saved['agent_tools_mode'] as bool : true;
         selectedModel = saved['selected_model'] as String? ?? '';
         background = const ['tomoe', 'blue', 'portrait', 'hologram', 'minimal'].contains(saved['background'])
             ? saved['background'] as String
@@ -224,6 +228,7 @@ class _WorkbenchState extends State<Workbench> {
       'character_motion': characterMotion,
       'prefer_chinese_reply': preferChineseReply,
       'auto_run_mode': autoRunMode,
+      'agent_tools_mode': agentToolsMode,
     });
     writes = writes.catchError((Object _) {}).then((_) async {
       final temp = File('${history.path}.tmp');
@@ -284,6 +289,7 @@ class _WorkbenchState extends State<Workbench> {
         api.botPermissions(),
         api.ocrHealth(),
         api.updateStatus(),
+        api.llmConfig(),
       ]);
       if (!mounted) return;
       final catalogById = <String, Map<String, dynamic>>{};
@@ -307,6 +313,14 @@ class _WorkbenchState extends State<Workbench> {
         botPermissions = responses[8];
         ocrHealth = responses[9];
         updateStatus = responses[10];
+        llmConfig = responses[11];
+        if (selectedModel.isNotEmpty &&
+            models.isNotEmpty &&
+            !models.any((m) => '${m['id'] ?? ''}' == selectedModel)) {
+          selectedModel = '${llmConfig['model'] ?? ''}'.isNotEmpty
+              ? '${llmConfig['model']}'
+              : (pickPreferredChatModel(models, hasImage: false) ?? '${models.first['id']}');
+        }
         if (loop.isNotEmpty) status['agent_loop'] = loop;
         sharedContext = responses[3];
         status['conversation_context'] = sharedContext;
@@ -444,12 +458,23 @@ class _WorkbenchState extends State<Workbench> {
   Future<void> retryInChinese(String userPrompt, {String? failedModel}) async {
     if (sending || userPrompt.trim().isEmpty) return;
     final exclude = <String>{if (failedModel != null && failedModel.isNotEmpty) failedModel};
+    final allowKiloFallback = availableModels.isEmpty || availableModels.any((m) => '${m['id'] ?? ''}' == 'kilo-auto/free');
     final preferred = pickPreferredChatModel(availableModels, hasImage: false, exclude: exclude) ??
-        (exclude.contains('kilo-auto/free') ? null : 'kilo-auto/free');
+        ((allowKiloFallback && !exclude.contains('kilo-auto/free')) ? 'kilo-auto/free' : null);
     if (preferred != null && preferred.isNotEmpty) {
       setState(() => selectedModel = preferred);
     }
     await send(overrideText: userPrompt, overrideModel: preferred);
+  }
+
+  Future<void> openLlmApiSettings() async {
+    final saved = await showLlmApiSettingsDialog(context, api);
+    if (!mounted || !saved) return;
+    setState(() {
+      selectedModel = '';
+      notice = '大模型 API 配置已保存并热重载，正在刷新可用模型列表…';
+    });
+    await refresh();
   }
 
   Future<void> send({String? overrideText, String? overrideModel}) async {
@@ -475,6 +500,7 @@ class _WorkbenchState extends State<Workbench> {
         maxActions: limit,
         history: recentHistory,
         model: requestModel,
+        useTools: agentToolsMode,
       );
       var content = ChatContent.fromResponse(reply, previousUser: text, source: '${reply['source'] ?? 'model'}');
       var autoSwitchedChinese = false;
@@ -492,8 +518,9 @@ class _WorkbenchState extends State<Workbench> {
           '${reply['model'] ?? ''}',
           for (final t in reply['tried_models'] as List? ?? []) '$t',
         }..removeWhere((s) => s.isEmpty);
+        final allowKiloFallback = availableModels.isEmpty || availableModels.any((m) => '${m['id'] ?? ''}' == 'kilo-auto/free');
         final fallback = pickPreferredChatModel(availableModels, hasImage: attachment != null, exclude: exclude) ??
-            (attachment == null && !exclude.contains('kilo-auto/free') ? 'kilo-auto/free' : null);
+            (attachment == null && allowKiloFallback && !exclude.contains('kilo-auto/free') ? 'kilo-auto/free' : null);
         if (fallback != null && fallback.isNotEmpty) {
           try {
             final retryReply = await api.chat(
@@ -503,6 +530,7 @@ class _WorkbenchState extends State<Workbench> {
               maxActions: limit,
               history: recentHistory,
               model: fallback,
+              useTools: agentToolsMode,
             );
             final retryContent = ChatContent.fromResponse(
               retryReply,
@@ -529,8 +557,16 @@ class _WorkbenchState extends State<Workbench> {
           final events = agent?['messages'] as List? ?? [];
           final used = '${reply['used_model'] ?? reply['model'] ?? ''}';
           final tried = (reply['tried_models'] as List? ?? []).map((e) => '$e').toList();
+          final toolTraces = (reply['tool_traces'] as List? ?? [])
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
           var meta = used;
-          if (autoSwitchedChinese) {
+          if (toolTraces.isNotEmpty) {
+            meta = used.isNotEmpty
+                ? 'API 干活 · $used · 执行 ${toolTraces.length} 项工具'
+                : 'API 干活 · 执行 ${toolTraces.length} 项工具';
+          } else if (autoSwitchedChinese) {
             meta = used.isNotEmpty ? '$used · 已自动切中文模型' : '已自动切中文模型';
           } else if (tried.length > 1) {
             meta = '$used · 换模: ${tried.join(' → ')}';
@@ -538,10 +574,13 @@ class _WorkbenchState extends State<Workbench> {
           modelMeta = meta;
           final replyKind = '${reply['kind'] ?? ''}';
           final goalMap = reply['goal'] is Map ? reply['goal'] as Map : null;
+          final distillMap = reply['distill_job'] is Map ? reply['distill_job'] as Map : null;
           messages.add({
             'role': 'assistant',
             'source': '${reply['source'] ?? 'model'}',
             if (replyKind.isNotEmpty) 'kind': replyKind,
+            if (toolTraces.isNotEmpty) 'tool_traces': toolTraces,
+            if (distillMap != null && distillMap['id'] != null) 'distill_job_id': '${distillMap['id']}',
             if (goalMap != null && goalMap['id'] != null) 'goal_id': '${goalMap['id']}',
             if (goalMap != null && goalMap['name'] != null) 'goal_name': '${goalMap['name']}',
             if (goalMap != null && goalMap['steps'] is List) 'goal_steps': List<String>.from((goalMap['steps'] as List).map((e) => '$e')),
@@ -561,7 +600,8 @@ class _WorkbenchState extends State<Workbench> {
             if (events.isNotEmpty) 'event_id': '${events.last['id']}',
           });
         });
-        if (widget.connectOnStart && const ['goal_prepared', 'goal_error'].contains('${reply['kind'] ?? ''}')) {
+        if (widget.connectOnStart &&
+            (const ['goal_prepared', 'goal_error'].contains('${reply['kind'] ?? ''}') || reply['goal'] is Map)) {
           unawaited(goalKey.currentState?.load());
         }
       }
@@ -830,6 +870,28 @@ class _WorkbenchState extends State<Workbench> {
                   hintText: BotApi.defaultControlBaseFor(api.base),
                 ),
               ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '当前外部 API：${llmConfig['provider'] ?? '未读取'}'
+                      '${'${llmConfig['agent_model'] ?? llmConfig['model'] ?? ''}'.isNotEmpty ? ' · ${llmConfig['agent_model'] ?? llmConfig['model']}' : ''}',
+                      style: const TextStyle(fontSize: 12, color: Colors.white70),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.pop(c);
+                      unawaited(openLlmApiSettings());
+                    },
+                    icon: const Icon(Icons.api, size: 15),
+                    label: const Text('配置大模型 API'),
+                  ),
+                ],
+              ),
             ],
           ),
         ),
@@ -1090,6 +1152,17 @@ class _WorkbenchState extends State<Workbench> {
                             ),
                           ),
                           OutlinedButton.icon(
+                            onPressed: openLlmApiSettings,
+                            icon: const Icon(Icons.api, size: 14),
+                            label: Text(
+                              '${llmConfig['agent_model'] ?? llmConfig['model'] ?? ''}'.isNotEmpty
+                                  ? 'API · ${llmConfig['agent_model'] ?? llmConfig['model']}'
+                                  : '大模型 API',
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          OutlinedButton.icon(
                             onPressed: modelStarting ? null : startModel,
                             icon: Icon(modelReady ? Icons.check_circle_outline : Icons.power_settings_new, size: 14),
                             label: Text(
@@ -1281,6 +1354,45 @@ class _WorkbenchState extends State<Workbench> {
                 ),
                 const SizedBox(width: 8),
                 Tooltip(
+                  message: agentToolsMode
+                      ? '当前：API 干活模式已开启（允许大模型主动调用工具：识图、查攻略、诊断/蒸馏小模型、编排或安全执行任务）'
+                      : '当前：纯对话模式（仅文字问答，不调用工具干活；点击开启 API 干活模式）',
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: () {
+                      setState(() => agentToolsMode = !agentToolsMode);
+                      unawaited(persist().catchError((Object _) {}));
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: agentToolsMode ? const Color(0x335EC8E8) : Colors.white10,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: agentToolsMode ? const Color(0x885EC8E8) : Colors.white24),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            agentToolsMode ? Icons.handyman_outlined : Icons.chat_bubble_outline,
+                            size: 13,
+                            color: agentToolsMode ? const Color(0xFF5EC8E8) : Colors.white60,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            agentToolsMode ? 'API 干活' : '仅对话',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: agentToolsMode ? const Color(0xFFD8F4F1) : Colors.white60,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Tooltip(
                   message: autoRunMode
                       ? '当前：自动跑模式（对话准备好目标后，在气泡里亲手点一次「确认启动自动跑」即可按顺序连续跑完；遇错/超时/点暂停即停，重启或聊天绝不自动触发）'
                       : '当前：人工确认模式（每一步均需手动确认执行；点此可切换为「自动跑」模式）',
@@ -1419,7 +1531,12 @@ class _WorkbenchState extends State<Workbench> {
                           runSpacing: 8,
                           alignment: WrapAlignment.center,
                           children: [
-                            for (final s in const ['将所有阴阳师任务都跑一次', '有哪些任务', '运行状态', '开始地域鬼王'])
+                            for (final s in const [
+                              '用新API诊断小模型状态并推荐带教任务',
+                              '用大模型带教蒸馏薄弱小模型',
+                              '将所有阴阳师任务都跑一次',
+                              '开始地域鬼王',
+                            ])
                               ActionChip(
                                 label: Text(s, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.white70, fontSize: 12)),
                                 backgroundColor: const Color(0x14FFFFFF),
@@ -1460,15 +1577,32 @@ class _WorkbenchState extends State<Workbench> {
                     final content = assistant ? ChatContent.fromHistory(m, previousUser: previousUser) : ChatContent('${m['text'] ?? ''}', '');
                     final runtimeView = isRuntime ? formatRuntimeDisplay(content.display) : null;
                     final displayText = runtimeView?.summary ?? content.display;
-                    final technicalDetail = runtimeView?.detail ?? '';
-                    final canRetryChinese = assistant && !isRuntime && !content.hasFinal && previousUser.isNotEmpty && !sending;
+                    final rawTraces = (m['tool_traces'] as List? ?? []).whereType<Map>().toList();
+                    final traceText = rawTraces.isEmpty
+                        ? ''
+                        : rawTraces
+                            .asMap()
+                            .entries
+                            .map((e) {
+                              final tr = e.value;
+                              final mark = tr['ok'] == true ? '✓' : '✗';
+                              return '${e.key + 1}. [$mark] ${tr['label'] ?? tr['tool']}：${tr['summary'] ?? ''}';
+                            })
+                            .join('\n');
+                    final technicalDetail = [
+                      if (traceText.isNotEmpty) 'API 工具执行回执：\n$traceText',
+                      if ((runtimeView?.detail ?? '').isNotEmpty) runtimeView!.detail,
+                    ].join('\n\n');
+                    final canRetryChinese = assistant && !isRuntime && rawTraces.isEmpty && !content.hasFinal && previousUser.isNotEmpty && !sending;
                     final msgKind = '${m['kind'] ?? ''}';
                     final goalState = '${m['goal_state'] ?? ''}';
+                    final hasPreparedGoal = '${m['goal_id'] ?? ''}'.isNotEmpty && goalState != 'blocked';
+                    final hasDistillJob = '${m['distill_job_id'] ?? ''}'.isNotEmpty;
                     String actionLabel = '';
                     String secondaryActionLabel = '';
                     VoidCallback? onAction;
                     VoidCallback? onSecondaryAction;
-                    if (assistant && msgKind == 'goal_prepared' && goalState != 'blocked') {
+                    if (assistant && (msgKind == 'goal_prepared' || hasPreparedGoal) && goalState != 'blocked') {
                       if (autoRunMode && '${m['goal_id'] ?? ''}'.isNotEmpty) {
                         actionLabel = '确认启动自动跑';
                         onAction = () => confirmAutoRunFromChat(m);
@@ -1484,6 +1618,9 @@ class _WorkbenchState extends State<Workbench> {
                           if (widget.connectOnStart) unawaited(goalKey.currentState?.load());
                         };
                       }
+                    } else if (assistant && hasDistillJob) {
+                      actionLabel = '查看带教蒸馏进度';
+                      onAction = () => _openLearningSection(5);
                     } else if (assistant && const ['goal_prepared', 'goal_error', 'tasks'].contains(msgKind)) {
                       actionLabel = '打开任务中心查看';
                       onAction = () {
@@ -1495,6 +1632,9 @@ class _WorkbenchState extends State<Workbench> {
                             .contains(msgKind)) {
                       actionLabel = msgKind == 'permission_required' ? '前往开启识图权限' : '打开本地视觉与权限面板';
                       onAction = () => _openLearningSection(msgKind == 'screen_inspect' ? 1 : 5);
+                    } else if (assistant && msgKind == 'agent_action') {
+                      actionLabel = '打开带教与混合决策面板';
+                      onAction = () => _openLearningSection(5);
                     }
                     return SceneMessage(
                       key: ValueKey('message-$msgIndex'),

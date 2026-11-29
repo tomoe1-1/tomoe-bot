@@ -84,18 +84,38 @@ class BotApi {
       return await request('/health');
     } catch (_) {
       await request(Uri.parse(controlBase).resolve('/tomoe-ai/health').toString());
+      try {
+        final cfg = await llmConfig();
+        if (cfg['ok'] == true && '${cfg['model'] ?? ''}'.isNotEmpty) {
+          return {
+            'status': 'ok',
+            'provider': cfg['provider'] ?? 'openai',
+            'model': cfg['agent_model'] ?? cfg['model'],
+            'base_url': cfg['base_url'],
+            'agent_tools_enabled': cfg['agent_tools_enabled'] == true,
+            'via': 'control_direct',
+          };
+        }
+      } catch (_) {}
       return {'status': 'control_only', 'model': '对话模型离线，任务控制仍可用'};
     }
   }
 
-  /// 拉取对话服务可选模型（默认 chat base = http://127.0.0.1:22300）。
+  /// 拉取对话服务可选模型（优先 :22300，离线时自动回退控制端 /tomoe-ai/llm/config 已配模型列表）。
   /// 视觉优先：id 含 -vl / omni / vision 的排前面。
   Future<List<Map<String, dynamic>>> listModels() async {
-    final data = await request('/models');
-    final rows = (data['data'] as List? ?? [])
-        .whereType<Map>()
-        .map((e) => Map<String, dynamic>.from(e))
-        .toList();
+    List<Map<String, dynamic>> rows = [];
+    try {
+      final data = await request('/models');
+      rows = (data['data'] as List? ?? [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+    } catch (_) {
+      final cfg = await llmConfig();
+      final cfgModels = (cfg['models'] as List? ?? []).map((e) => '$e'.trim()).where((s) => s.isNotEmpty).toList();
+      rows = cfgModels.map((id) => <String, dynamic>{'id': id, 'provider': cfg['provider'] ?? 'openai'}).toList();
+    }
     int rank(Map<String, dynamic> m) {
       final id = '${m['id'] ?? ''}'.toLowerCase();
       if (id.contains('-vl') || id.contains('vl:') || id.contains('omni') || id.contains('vision')) {
@@ -135,7 +155,7 @@ class BotApi {
     }
   }
 
-  /// 对话经控制端 /tomoe-ai/chat 转发到 22300，历史仅作为资料传递，不触发游戏动作。
+  /// 对话经控制端 /tomoe-ai/chat 执行（支持 API 工具调用干活，历史仅作为资料传递，不自动重放游戏动作）。
   Future<Map<String, dynamic>> chat(
     String text,
     String? image, {
@@ -143,6 +163,7 @@ class BotApi {
     int maxActions = 20,
     List<Map<String, String>> history = const [],
     String? model,
+    bool? useTools,
   }) {
     return request(Uri.parse(controlBase).resolve('/tomoe-ai/chat').toString(), {
       'text': text,
@@ -151,8 +172,79 @@ class BotApi {
       'max_actions': maxActions,
       'history': history,
       if (model != null && model.isNotEmpty) 'model': model,
+      if (useTools != null) 'use_tools': useTools,
     });
   }
+
+  // --- 外部大模型 API 配置、体检、工具调用代理与大模型带教蒸馏接口 ---
+
+  Future<Map<String, dynamic>> llmConfig() async {
+    try {
+      return await control('llm/config');
+    } catch (_) {
+      return <String, dynamic>{};
+    }
+  }
+
+  Future<Map<String, dynamic>> saveLlmConfig(Map<String, dynamic> body) =>
+      control('llm/config', body);
+
+  Future<Map<String, dynamic>> fetchLlmModels([Map<String, dynamic>? body]) =>
+      control('llm/fetch-models', body ?? <String, dynamic>{});
+
+  Future<Map<String, dynamic>> testLlmConfig([Map<String, dynamic>? body]) =>
+      control('llm/test', body ?? <String, dynamic>{});
+
+  Future<Map<String, dynamic>> agentTools() async {
+    try {
+      return await control('agent/tools');
+    } catch (_) {
+      return <String, dynamic>{};
+    }
+  }
+
+  Future<Map<String, dynamic>> agentAct({
+    required String text,
+    String? selectedTask,
+    int maxActions = 30,
+    List<Map<String, String>> history = const [],
+    String? model,
+    bool allowDirectDispatch = true,
+  }) =>
+      control('agent/act', <String, dynamic>{
+        'text': text,
+        if (selectedTask != null && selectedTask.isNotEmpty) 'selected_task': selectedTask,
+        'max_actions': maxActions,
+        'history': history,
+        if (model != null && model.isNotEmpty) 'model': model,
+        'allow_direct_dispatch': allowDirectDispatch,
+      });
+
+  Future<Map<String, dynamic>> teacherDistillJobs() async {
+    try {
+      return await control('teacher/distill/jobs');
+    } catch (_) {
+      return <String, dynamic>{};
+    }
+  }
+
+  Future<Map<String, dynamic>> teacherDistillJob(String jobId) =>
+      control('teacher/distill/jobs/${Uri.encodeComponent(jobId)}');
+
+  Future<Map<String, dynamic>> startTeacherDistill({
+    List<String>? tasks,
+    bool consultLlm = true,
+    bool datasetOnly = false,
+    int epochs = 12,
+    int autoLimit = 3,
+  }) =>
+      control('teacher/distill', <String, dynamic>{
+        if (tasks != null && tasks.isNotEmpty) 'tasks': tasks,
+        'consult_llm': consultLlm,
+        'dataset_only': datasetOnly,
+        'epochs': epochs,
+        'auto_limit': autoLimit,
+      });
 
   Future<Map<String, dynamic>> loopStatus() =>
       request(Uri.parse(controlBase).resolve('/tomoe-ai/loop').toString());

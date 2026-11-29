@@ -70,7 +70,7 @@ class ModelLauncher {
     final status = '${value['status'] ?? ''}'.toLowerCase();
     if (status != 'ok' && status != 'degraded') return false;
     final provider = '${value['provider'] ?? ''}'.toLowerCase();
-    if (provider == 'kilo' || provider == 'ofm') return true;
+    if (provider == 'kilo' || provider == 'ofm' || provider == 'openai' || provider == 'custom') return true;
     final model = '${value['model'] ?? ''}';
     if (model == 'Qwen3-VL-2B-Instruct') return true;
     if (model.isNotEmpty && value.containsKey('base_url')) return true;

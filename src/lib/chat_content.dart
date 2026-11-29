@@ -28,6 +28,10 @@ bool isChinesePreferredModelId(String id) {
   if (isReasoningProneModelId(low)) return false;
   return low == 'kilo-auto/free' ||
       low == 'openrouter/free' ||
+      low.contains('wujing') ||
+      low.contains('jinchanzi') ||
+      low.contains('wenshu') ||
+      low.contains('xiaobailong') ||
       low.contains('ling-') ||
       low.contains('xing4') ||
       low.contains('dots-') ||

@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'api.dart';
 import 'conversation_scene.dart';
+import 'llm_settings_dialog.dart';
 import 'task_presentation.dart';
 
 /// Auto-learning & Hybrid Execution workbench aligned with tomoe-ai stages 1-6.
@@ -72,13 +73,24 @@ class LearningPanelState extends State<LearningPanel> {
   final policyTarget = TextEditingController(text: 'I_AREA_BOSS');
   Map<String, dynamic>? policyResult;
 
-  // Hybrid simulator
+  // Hybrid simulator & API teacher distillation
   final simPage = TextEditingController(text: 'page_main');
-  final simTask = TextEditingController(text: 'RyouToppa');
-  final simPred = TextEditingController(text: 'click:PAGE_MAIN_GOTO_EXPLORATION');
-  double simConf = 0.85;
-  bool simLearned = true;
+  final simTask = TextEditingController(text: 'FallenSun');
+  final simPred = TextEditingController(text: '');
+  double simConf = 0.25;
+  bool simLearned = false;
+  bool simUseLlm = false;
+  bool simBusy = false;
   Map<String, dynamic>? simResult;
+
+  Map<String, dynamic> llmConfigData = {};
+  Map<String, dynamic>? llmQuickTestResult;
+  bool llmTestBusy = false;
+  Map<String, dynamic> distillData = {};
+  final distillTasksCtrl = TextEditingController();
+  bool distillConsultLlm = true;
+  bool distillBusy = false;
+  int distillEpochs = 12;
 
   @override
   void initState() {
@@ -104,6 +116,7 @@ class LearningPanelState extends State<LearningPanel> {
     simPage.dispose();
     simTask.dispose();
     simPred.dispose();
+    distillTasksCtrl.dispose();
     hubUrlCtrl.dispose();
     manifestUrlCtrl.dispose();
     uploadKeyCtrl.dispose();
@@ -140,6 +153,8 @@ class LearningPanelState extends State<LearningPanel> {
         _safe(() => widget.api.ocrHealth()),
         _safe(() => widget.api.contributionConfig()),
         _safe(() => widget.api.updateStatus()),
+        _safe(() => widget.api.llmConfig()),
+        _safe(() => widget.api.teacherDistillJobs()),
       ]);
       if (!mounted) return;
       final anyOk = results.any((r) => r.isNotEmpty);
@@ -170,6 +185,12 @@ class LearningPanelState extends State<LearningPanel> {
         ocrHealth = results[11];
         contribData = results[12];
         updateStatusData = results[13];
+        llmConfigData = results[14];
+        distillData = results[15];
+        if (distillTasksCtrl.text.isEmpty) {
+          final recWeak = (distillData['recommended_weak_tasks'] as List? ?? []).map((e) => '$e').toList();
+          if (recWeak.isNotEmpty) distillTasksCtrl.text = recWeak.join(', ');
+        }
         final cCfg = contribData['config'] is Map ? Map<String, dynamic>.from(contribData['config']) : const <String, dynamic>{};
         if (hubUrlCtrl.text.isEmpty && '${cCfg['hub_url'] ?? ''}'.isNotEmpty) {
           hubUrlCtrl.text = '${cCfg['hub_url']}';
@@ -349,6 +370,11 @@ class LearningPanelState extends State<LearningPanel> {
   }
 
   Future<void> runHybridSimulation() async {
+    if (simBusy) return;
+    setState(() {
+      simBusy = true;
+      notice = simUseLlm ? '正在调用配置好的外部大模型 API 做带教离散决策…' : '';
+    });
     try {
       final r = await widget.api.hybridDecide({
         'state': {'page': simPage.text.trim(), 'task': simTask.text.trim(), 'area_mask': 0},
@@ -356,10 +382,84 @@ class LearningPanelState extends State<LearningPanel> {
         'local_prediction': simPred.text.trim().isEmpty ? null : simPred.text.trim(),
         'local_confidence': simConf,
         'local_learned': simLearned,
+        'use_llm': simUseLlm,
+        'use_oas': true,
       });
-      if (mounted) setState(() => simResult = r);
+      if (mounted) {
+        setState(() {
+          simResult = r;
+          notice = simUseLlm
+              ? '大模型带教决策完成：选中 ${r['action'] ?? '弃权停下'}（模型：${r['used_model'] ?? r['source'] ?? '本地'}）'
+              : '离线决策模拟完成：${r['action'] ?? '停下等人'}';
+        });
+      }
     } catch (e) {
       if (mounted) setState(() => notice = '混合决策模拟失败：$e');
+    } finally {
+      if (mounted) setState(() => simBusy = false);
+    }
+  }
+
+  Future<void> _openApiSettingsFromLearning() async {
+    final saved = await showLlmApiSettingsDialog(context, widget.api);
+    if (saved && mounted) {
+      await refreshAll();
+      widget.onTasksChanged?.call();
+    }
+  }
+
+  Future<void> _quickTestLlmApi() async {
+    if (llmTestBusy) return;
+    setState(() {
+      llmTestBusy = true;
+      notice = '正在体检外部大模型 API（对话 + 原生工具干活 + 带教离散 JSON）…';
+    });
+    try {
+      final res = await widget.api.testLlmConfig();
+      if (!mounted) return;
+      setState(() {
+        llmQuickTestResult = res;
+        notice = res['ok'] == true
+            ? 'API 体检通过：对话=${res['chat_ok']} · 工具干活=${res['tools_ok']} · 带教决策=${res['teacher_json_ok']}（${res['total_latency_ms'] ?? 0} ms）'
+            : 'API 体检未通过：${res['chat_error'] ?? res['models_error'] ?? res['error'] ?? '请检查配置'}';
+      });
+    } catch (e) {
+      if (mounted) setState(() => notice = 'API 体检失败：$e');
+    } finally {
+      if (mounted) setState(() => llmTestBusy = false);
+    }
+  }
+
+  Future<void> _startTeacherDistill({bool useAutoWeak = false}) async {
+    if (distillBusy) return;
+    final parsedTasks = useAutoWeak
+        ? <String>['auto_weak']
+        : distillTasksCtrl.text
+            .split(RegExp(r'[,，\s]+'))
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty)
+            .toList();
+    setState(() {
+      distillBusy = true;
+      notice = '正在启动后台大模型带教蒸馏 → 训练 Liquid CfC 液态小模型作业（不触碰模拟器）…';
+    });
+    try {
+      final res = await widget.api.startTeacherDistill(
+        tasks: parsedTasks.isEmpty ? <String>['auto_weak'] : parsedTasks,
+        consultLlm: distillConsultLlm,
+        epochs: distillEpochs,
+      );
+      if (!mounted) return;
+      final job = res['job'] is Map ? Map<String, dynamic>.from(res['job'] as Map) : <String, dynamic>{};
+      setState(() {
+        notice = '已启动带教蒸馏作业 ${job['id'] ?? ''}（任务：${(job['tasks'] as List? ?? []).join('、')}）';
+      });
+      final latest = await widget.api.teacherDistillJobs();
+      if (mounted && latest.isNotEmpty) setState(() => distillData = latest);
+    } catch (e) {
+      if (mounted) setState(() => notice = '启动带教蒸馏失败：$e');
+    } finally {
+      if (mounted) setState(() => distillBusy = false);
     }
   }
 
@@ -1204,8 +1304,73 @@ class LearningPanelState extends State<LearningPanel> {
 
   Widget _buildHybrid() {
     final llm = hybridPolicy['llm'] is Map ? Map<String, dynamic>.from(hybridPolicy['llm']) : <String, dynamic>{};
-    return ListView(
-      children: [
+    final activeProvider = '${llmConfigData['provider'] ?? llm['provider'] ?? 'kilo'}';
+    final activeBaseUrl = '${llmConfigData['base_url'] ?? llm['base_url'] ?? '—'}';
+    final activeAgentModel = '${llmConfigData['agent_model'] ?? llm['agent_model'] ?? llmConfigData['model'] ?? '—'}';
+    final activeTeacherModel = '${llmConfigData['teacher_model'] ?? llm['teacher_model'] ?? llmConfigData['model'] ?? '—'}';
+    final distillJobs = (distillData['jobs'] as List? ?? []).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    final recWeak = (distillData['recommended_weak_tasks'] as List? ?? []).map((e) => '$e').toList();
+
+    return SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text('外部大模型 API 引擎（工具干活 · 带教液态小模型）', style: TextStyle(fontWeight: FontWeight.w600)),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: llmTestBusy ? null : _quickTestLlmApi,
+                      icon: llmTestBusy
+                          ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.science_outlined, size: 16),
+                      label: const Text('一键体检 API'),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton.tonalIcon(
+                      onPressed: _openApiSettingsFromLearning,
+                      icon: const Icon(Icons.api, size: 16),
+                      label: const Text('配置 / 更换 API'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  children: [
+                    _kv('API 供应商', activeProvider == 'openai' ? 'OpenAI 兼容 API' : activeProvider),
+                    _kv('接口地址', activeBaseUrl),
+                    _kv('干活代理模型', activeAgentModel),
+                    _kv('带教小模型 Teacher', activeTeacherModel),
+                    _kv('工具干活模式', (llmConfigData['agent_tools_enabled'] != false) ? '已开启（13 项工具）' : '已关闭'),
+                  ],
+                ),
+                if (llmQuickTestResult != null) ...[
+                  const Divider(height: 16),
+                  Text(
+                    '最近体检：对话 ${llmQuickTestResult!['chat_ok'] == true ? '✓' : '✗'}'
+                    ' · 工具干活 ${llmQuickTestResult!['tools_ok'] == true ? '✓' : '✗'}'
+                    ' · 带教选动作 ${llmQuickTestResult!['teacher_json_ok'] == true ? '✓ (${llmQuickTestResult!['teacher_selected']})' : '✗'}'
+                    ' · 总耗时 ${llmQuickTestResult!['total_latency_ms'] ?? 0} ms',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: llmQuickTestResult!['ok'] == true ? const Color(0xFF3DDC97) : Colors.orangeAccent,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
         Card(
           child: Padding(
             padding: const EdgeInsets.all(14),
@@ -1219,11 +1384,121 @@ class LearningPanelState extends State<LearningPanel> {
                   runSpacing: 8,
                   children: [
                     _kv('一层 · 本地小模型', '置信度 ≥ ${hybridPolicy['local_confidence_threshold'] ?? 0.7} + 已学过 + 画面可点'),
-                    _kv('二层 · 免费大模型', '仅选离散候选 · 禁止坐标 · 禁代理直连（${llm['proxy'] ?? 'disabled'}）· 额度用完自动换模'),
+                    _kv('二层 · 大模型 API 带教', '当前 $activeTeacherModel · 仅选离散候选 · 禁止坐标 · 禁代理直连（${llm['proxy'] ?? 'disabled'}）· 限流自动换模'),
                     _kv('三层 · 人工接管', '选不出或无安全候选即停下等人（${hybridTierLabel('${llm['on_no_selection'] ?? 'stop_wait_human'}')}）'),
                     _kv('回灌归档规则', learningPolicy['archive_only_success'] == false ? '未启用' : '仅成功步骤标准归档 · 失败不记 · 坐标只取本地模板'),
                   ],
                 ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text('API 大模型带教蒸馏 → 训练液态小模型（Liquid CfC · 离线不碰模拟器）', style: TextStyle(fontWeight: FontWeight.w600)),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: distillBusy ? null : () => _startTeacherDistill(useAutoWeak: true),
+                      icon: const Icon(Icons.auto_fix_high, size: 16),
+                      label: const Text('自动强化薄弱任务'),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton.icon(
+                      onPressed: distillBusy ? null : () => _startTeacherDistill(useAutoWeak: false),
+                      icon: distillBusy
+                          ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.school_outlined, size: 16),
+                      label: const Text('启动带教蒸馏训练'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '推荐优先强化的薄弱/缺数据任务：${recWeak.isNotEmpty ? recWeak.join('、') : '加载中…'}。'
+                  '启动后将由当前配置的大模型 API（$activeTeacherModel）审查 OAS 动作链，生成教学轨迹并训练 Liquid CfC 小模型权重。',
+                  style: const TextStyle(fontSize: 12, color: Colors.white60, height: 1.45),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      flex: 3,
+                      child: TextField(
+                        controller: distillTasksCtrl,
+                        decoration: const InputDecoration(
+                          labelText: '带教任务列表（英文任务 ID，逗号分隔；留空自动挑薄弱任务）',
+                          hintText: 'FallenSun, EternitySea, Orochi',
+                          filled: true,
+                          fillColor: Color(0x14FFFFFF),
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    DropdownButton<int>(
+                      value: distillEpochs,
+                      items: const [
+                        DropdownMenuItem(value: 8, child: Text('8 轮（快速）')),
+                        DropdownMenuItem(value: 12, child: Text('12 轮（均衡）')),
+                        DropdownMenuItem(value: 16, child: Text('16 轮（精细）')),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setState(() => distillEpochs = v);
+                      },
+                    ),
+                    const SizedBox(width: 8),
+                    Checkbox(
+                      value: distillConsultLlm,
+                      onChanged: (v) => setState(() => distillConsultLlm = v ?? true),
+                    ),
+                    const Text('API 大模型逐项审查', style: TextStyle(fontSize: 12)),
+                  ],
+                ),
+                if (distillJobs.isNotEmpty) ...[
+                  const Divider(height: 16),
+                  for (final job in distillJobs.take(3))
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: .04),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.white12),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '作业 ${job['id']} · 状态：${job['status']} · 任务：${(job['tasks'] as List? ?? []).join('、')} · 耗时 ${job['elapsed_s'] ?? 0}s',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: job['status'] == 'done'
+                                  ? const Color(0xFF3DDC97)
+                                  : job['status'] == 'running'
+                                      ? const Color(0xFF5EC8E8)
+                                      : Colors.orangeAccent,
+                            ),
+                          ),
+                          if ('${job['tail'] ?? ''}'.trim().isNotEmpty) ...[
+                            const SizedBox(height: 6),
+                            SelectableText(
+                              '${job['tail']}',
+                              style: const TextStyle(fontFamily: 'Consolas', fontSize: 11, color: Colors.white70, height: 1.4),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                ],
               ],
             ),
           ),
@@ -1332,7 +1607,7 @@ class LearningPanelState extends State<LearningPanel> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('离线决策模拟（只读接口 /tomoe-ai/hybrid/decide，不调真实大模型、不碰设备）', style: TextStyle(fontWeight: FontWeight.w600)),
+                const Text('混合带教决策测试（接口 /tomoe-ai/hybrid/decide，可勾选调用真实大模型 API 带教选动作，不碰设备）', style: TextStyle(fontWeight: FontWeight.w600)),
                 const SizedBox(height: 10),
                 Wrap(
                   spacing: 10,
@@ -1376,8 +1651,14 @@ class LearningPanelState extends State<LearningPanel> {
                     ),
                     Checkbox(value: simLearned, onChanged: (v) => setState(() => simLearned = v ?? false)),
                     const Text('该动作已学过', style: TextStyle(fontSize: 12)),
+                    const SizedBox(width: 8),
+                    Checkbox(value: simUseLlm, onChanged: (v) => setState(() => simUseLlm = v ?? false)),
+                    const Text('调用真实大模型 API 带教', style: TextStyle(fontSize: 12, color: Color(0xFF91E6DF))),
                     const SizedBox(width: 12),
-                    FilledButton(onPressed: runHybridSimulation, child: const Text('模拟决策')),
+                    FilledButton(
+                      onPressed: simBusy ? null : runHybridSimulation,
+                      child: Text(simBusy ? '研判中…' : (simUseLlm ? '调用 API 带教选动作' : '模拟决策')),
+                    ),
                   ],
                 ),
                 if (simResult != null) ...[
@@ -1385,7 +1666,8 @@ class LearningPanelState extends State<LearningPanel> {
                   Text(
                     '命中层级：${hybridTierLabel('${simResult!['tier'] ?? ''}')}\n'
                     '推荐离散动作：${simResult!['action'] ?? '无（停下等待人工）'}\n'
-                    '原因：${simResult!['reason'] ?? '—'} · 派发设备输入：${simResult!['execution_dispatched'] == true ? '是' : '否（只读模拟）'}\n'
+                    '${simResult!['used_model'] != null ? '带教模型：${simResult!['used_model']}\n' : ''}'
+                    '原因：${simResult!['reason'] ?? '—'} · 派发设备输入：${simResult!['execution_dispatched'] == true ? '是' : '否（只读研判）'}\n'
                     '安全候选集合（${(simResult!['candidates'] as List? ?? []).length}）：${(simResult!['candidates'] as List? ?? []).join('、')}',
                     style: const TextStyle(fontSize: 13, height: 1.55),
                   ),
@@ -1395,6 +1677,7 @@ class LearningPanelState extends State<LearningPanel> {
           ),
         ),
       ],
+      ),
     );
   }
 

@@ -34,8 +34,9 @@ class _Phase5MockApi extends BotApi {
     int maxActions = 20,
     List<Map<String, String>> history = const [],
     String? model,
+    bool? useTools,
   }) async {
-    calls.add(('chat:$model', {'text': text, 'model': model}));
+    calls.add(('chat:$model', {'text': text, 'model': model, if (useTools != null) 'use_tools': useTools}));
     if (chatReplies.isNotEmpty) return chatReplies.removeAt(0);
     return {'reply': '默认中文回复', 'final': '默认中文回复', 'source': 'model', 'kind': 'model', 'used_model': model ?? 'kilo-auto/free'};
   }
@@ -873,6 +874,14 @@ void main() {
         await api.checkUpdate();
         await api.applyUpdate(confirm: true);
         await api.rollbackUpdate();
+        await api.llmConfig();
+        await api.saveLlmConfig({'provider': 'openai', 'base_url': 'https://example.test/v1', 'model': 'wujing-285b'});
+        await api.fetchLlmModels({'provider': 'openai', 'base_url': 'https://example.test/v1'});
+        await api.testLlmConfig({'provider': 'openai', 'base_url': 'https://example.test/v1'});
+        await api.agentTools();
+        await api.agentAct(text: '帮我诊断小模型状态');
+        await api.teacherDistillJobs();
+        await api.startTeacherDistill(tasks: ['FallenSun'], consultLlm: true, epochs: 8);
 
         expect(seen, [
           'POST /tomoe-ai/tasks/AreaBoss/dry-run',
@@ -902,6 +911,14 @@ void main() {
           'POST /tomoe-ai/update/check',
           'POST /tomoe-ai/update/apply',
           'POST /tomoe-ai/update/rollback',
+          'GET /tomoe-ai/llm/config',
+          'POST /tomoe-ai/llm/config',
+          'POST /tomoe-ai/llm/fetch-models',
+          'POST /tomoe-ai/llm/test',
+          'GET /tomoe-ai/agent/tools',
+          'POST /tomoe-ai/agent/act',
+          'GET /tomoe-ai/teacher/distill/jobs',
+          'POST /tomoe-ai/teacher/distill',
         ]);
 
         api.close();
