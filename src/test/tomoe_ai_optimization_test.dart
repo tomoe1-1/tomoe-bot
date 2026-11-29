@@ -878,6 +878,9 @@ void main() {
         await api.saveLlmConfig({'provider': 'openai', 'base_url': 'https://example.test/v1', 'model': 'wujing-285b'});
         await api.fetchLlmModels({'provider': 'openai', 'base_url': 'https://example.test/v1'});
         await api.testLlmConfig({'provider': 'openai', 'base_url': 'https://example.test/v1'});
+        await api.saveLlmProfile({'name': '自定义中转', 'provider': 'openai', 'base_url': 'https://example.test/v1', 'model': 'm1'});
+        await api.activateLlmProfile('自定义中转');
+        await api.deleteLlmProfile('自定义中转');
         await api.agentTools();
         await api.agentAct(text: '帮我诊断小模型状态');
         await api.teacherDistillJobs();
@@ -915,6 +918,9 @@ void main() {
           'POST /tomoe-ai/llm/config',
           'POST /tomoe-ai/llm/fetch-models',
           'POST /tomoe-ai/llm/test',
+          'POST /tomoe-ai/llm/profiles',
+          'POST /tomoe-ai/llm/profiles/%E8%87%AA%E5%AE%9A%E4%B9%89%E4%B8%AD%E8%BD%AC/activate',
+          'DELETE /tomoe-ai/llm/profiles/%E8%87%AA%E5%AE%9A%E4%B9%89%E4%B8%AD%E8%BD%AC',
           'GET /tomoe-ai/agent/tools',
           'POST /tomoe-ai/agent/act',
           'GET /tomoe-ai/teacher/distill/jobs',

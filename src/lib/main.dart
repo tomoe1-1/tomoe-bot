@@ -1112,6 +1112,7 @@ class _WorkbenchState extends State<Workbench> {
                   if (i == 0) _scrollToLatestChat();
                 },
                 onSettings: settings,
+                onApiSettings: openLlmApiSettings,
                 projectFolders: projectFolders,
                 onProjectFoldersChanged: (next) {
                   setState(() => projectFolders = next);
@@ -1156,8 +1157,8 @@ class _WorkbenchState extends State<Workbench> {
                             icon: const Icon(Icons.api, size: 14),
                             label: Text(
                               '${llmConfig['agent_model'] ?? llmConfig['model'] ?? ''}'.isNotEmpty
-                                  ? 'API · ${llmConfig['agent_model'] ?? llmConfig['model']}'
-                                  : '大模型 API',
+                                  ? '自定义 API · ${llmConfig['agent_model'] ?? llmConfig['model']}'
+                                  : '自定义 API 接口',
                               style: const TextStyle(fontSize: 11),
                             ),
                           ),

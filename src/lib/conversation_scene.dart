@@ -12,6 +12,7 @@ class SceneSidebar extends StatelessWidget {
   final int selected;
   final ValueChanged<int> onSelect;
   final VoidCallback onSettings;
+  final VoidCallback? onApiSettings;
   final List<Map<String, dynamic>> projectFolders;
   final ValueChanged<List<Map<String, dynamic>>>? onProjectFoldersChanged;
   final ValueChanged<String>? onInsertFileToChat;
@@ -21,6 +22,7 @@ class SceneSidebar extends StatelessWidget {
     required this.selected,
     required this.onSelect,
     required this.onSettings,
+    this.onApiSettings,
     this.projectFolders = const [],
     this.onProjectFoldersChanged,
     this.onInsertFileToChat,
@@ -134,6 +136,12 @@ class SceneSidebar extends StatelessWidget {
               const SizedBox(height: 10),
               Container(height: 1, color: const Color(0x18FFFFFF)),
               const SizedBox(height: 12),
+              if (onApiSettings != null)
+                TextButton.icon(
+                  onPressed: onApiSettings,
+                  icon: const Icon(Icons.api, size: 17, color: sceneAccent),
+                  label: const Text('自定义 API 接口'),
+                ),
               TextButton.icon(
                 onPressed: onSettings,
                 icon: const Icon(Icons.tune, size: 17),

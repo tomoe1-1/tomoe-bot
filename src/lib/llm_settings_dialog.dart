@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'api.dart';
 
-/// 打开外部大模型 API 配置、模型拉取与能力体检对话框（对话 · 工具干活 · 带教小模型）。
+/// 打开自定义大模型 API 接口配置、多方案切换、模型拉取与能力体检对话框（对话 · 工具干活 · 带教小模型）。
 Future<bool> showLlmApiSettingsDialog(BuildContext context, BotApi api) async {
   final saved = await showDialog<bool>(
     context: context,
@@ -9,6 +9,71 @@ Future<bool> showLlmApiSettingsDialog(BuildContext context, BotApi api) async {
   );
   return saved == true;
 }
+
+class _ApiPreset {
+  final String label;
+  final String provider;
+  final String baseUrl;
+  final List<String> models;
+  final bool supportsVision;
+  final bool clearKey;
+  const _ApiPreset({
+    required this.label,
+    required this.provider,
+    required this.baseUrl,
+    required this.models,
+    this.supportsVision = false,
+    this.clearKey = false,
+  });
+}
+
+const List<_ApiPreset> _kApiPresets = [
+  _ApiPreset(
+    label: 'Tomoe 公益内置（免 Key）',
+    provider: 'openai',
+    baseUrl: 'https://tomoe-ai-hub.tomoe-ai.workers.dev/v1',
+    models: ['wujing-285b', 'wenshu-750b', 'xiaobailong-9b', 'jinchanzi-816b'],
+    supportsVision: false,
+    clearKey: true,
+  ),
+  _ApiPreset(
+    label: 'DeepSeek 官方',
+    provider: 'openai',
+    baseUrl: 'https://api.deepseek.com/v1',
+    models: ['deepseek-chat', 'deepseek-reasoner'],
+    supportsVision: false,
+  ),
+  _ApiPreset(
+    label: 'OpenRouter',
+    provider: 'openai',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    models: ['deepseek/deepseek-chat', 'openai/gpt-4o-mini'],
+    supportsVision: true,
+  ),
+  _ApiPreset(
+    label: '硅基流动',
+    provider: 'openai',
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    models: ['Qwen/Qwen2.5-72B-Instruct', 'deepseek-ai/DeepSeek-V3'],
+    supportsVision: false,
+  ),
+  _ApiPreset(
+    label: '本地 Ollama',
+    provider: 'openai',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    models: ['qwen2.5:14b', 'llama3.1:8b'],
+    supportsVision: false,
+    clearKey: true,
+  ),
+  _ApiPreset(
+    label: 'Kilo 免费池',
+    provider: 'kilo',
+    baseUrl: 'https://api.kilo.ai/api/gateway',
+    models: ['stealth/glyph-cluster', 'reflection/beam-free', 'kilo-auto/free', 'nvidia/nemotron-3.5-super-vl:free'],
+    supportsVision: true,
+    clearKey: true,
+  ),
+];
 
 class _LlmApiSettingsDialog extends StatefulWidget {
   final BotApi api;
@@ -35,8 +100,12 @@ class _LlmApiSettingsDialogState extends State<_LlmApiSettingsDialog> {
   final agentModelCtrl = TextEditingController();
   final teacherModelCtrl = TextEditingController();
   final modelsChainCtrl = TextEditingController();
+  final timeoutCtrl = TextEditingController(text: '45');
+  final teacherTimeoutCtrl = TextEditingController(text: '25');
+  final profileNameCtrl = TextEditingController();
 
   List<String> discoveredModels = [];
+  List<Map<String, dynamic>> savedProfiles = [];
   String statusNote = '';
   Map<String, dynamic>? testResult;
 
@@ -54,7 +123,35 @@ class _LlmApiSettingsDialogState extends State<_LlmApiSettingsDialog> {
     agentModelCtrl.dispose();
     teacherModelCtrl.dispose();
     modelsChainCtrl.dispose();
+    timeoutCtrl.dispose();
+    teacherTimeoutCtrl.dispose();
+    profileNameCtrl.dispose();
     super.dispose();
+  }
+
+  void _applyConfigMap(Map<String, dynamic> cfg) {
+    final models = (cfg['models'] as List? ?? []).map((e) => '$e'.trim()).where((s) => s.isNotEmpty).toList();
+    final profs = (cfg['profiles'] as List? ?? [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    provider = '${cfg['provider'] ?? 'openai'}';
+    baseUrlCtrl.text = '${cfg['base_url'] ?? ''}';
+    hasSavedKey = cfg['has_api_key'] == true;
+    savedKeyMasked = '${cfg['api_key_masked'] ?? ''}';
+    clearApiKey = false;
+    apiKeyCtrl.clear();
+    modelCtrl.text = '${cfg['model'] ?? (models.isNotEmpty ? models.first : '')}';
+    agentModelCtrl.text = '${cfg['agent_model'] ?? modelCtrl.text}';
+    teacherModelCtrl.text = '${cfg['teacher_model'] ?? modelCtrl.text}';
+    modelsChainCtrl.text = models.join(', ');
+    timeoutCtrl.text = '${(cfg['timeout'] is num) ? (cfg['timeout'] as num).round() : 45}';
+    teacherTimeoutCtrl.text = '${(cfg['teacher_timeout'] is num) ? (cfg['teacher_timeout'] as num).round() : 25}';
+    discoveredModels = models;
+    savedProfiles = profs;
+    agentToolsEnabled = cfg['agent_tools_enabled'] != false;
+    fallbackToKilo = cfg['fallback_to_kilo'] != false;
+    supportsVision = cfg['supports_vision'] == true;
   }
 
   Future<void> _load() async {
@@ -71,21 +168,29 @@ class _LlmApiSettingsDialogState extends State<_LlmApiSettingsDialog> {
       });
       return;
     }
-    final models = (cfg['models'] as List? ?? []).map((e) => '$e'.trim()).where((s) => s.isNotEmpty).toList();
     setState(() {
       loading = false;
-      provider = '${cfg['provider'] ?? 'openai'}';
-      baseUrlCtrl.text = '${cfg['base_url'] ?? ''}';
-      hasSavedKey = cfg['has_api_key'] == true;
-      savedKeyMasked = '${cfg['api_key_masked'] ?? ''}';
-      modelCtrl.text = '${cfg['model'] ?? (models.isNotEmpty ? models.first : '')}';
-      agentModelCtrl.text = '${cfg['agent_model'] ?? modelCtrl.text}';
-      teacherModelCtrl.text = '${cfg['teacher_model'] ?? modelCtrl.text}';
-      modelsChainCtrl.text = models.join(', ');
-      discoveredModels = models;
-      agentToolsEnabled = cfg['agent_tools_enabled'] != false;
-      fallbackToKilo = cfg['fallback_to_kilo'] != false;
-      supportsVision = cfg['supports_vision'] == true;
+      _applyConfigMap(cfg);
+    });
+  }
+
+  void _applyPreset(_ApiPreset p) {
+    setState(() {
+      provider = p.provider;
+      baseUrlCtrl.text = p.baseUrl;
+      modelsChainCtrl.text = p.models.join(', ');
+      modelCtrl.text = p.models.isNotEmpty ? p.models.first : '';
+      agentModelCtrl.text = p.models.isNotEmpty ? p.models.first : '';
+      teacherModelCtrl.text = p.models.isNotEmpty ? p.models.first : '';
+      discoveredModels = List<String>.from(p.models);
+      supportsVision = p.supportsVision;
+      if (p.clearKey) {
+        apiKeyCtrl.clear();
+        clearApiKey = true;
+      } else {
+        clearApiKey = false;
+      }
+      statusNote = '已填入「${p.label}」预设参数${p.clearKey ? '（免填 Key，点击保存即可生效）' : '，填入 API Key 后即可测试或保存'}。';
     });
   }
 
@@ -95,6 +200,8 @@ class _LlmApiSettingsDialogState extends State<_LlmApiSettingsDialog> {
         .map((e) => e.trim())
         .where((e) => e.isNotEmpty)
         .toList();
+    final tOut = double.tryParse(timeoutCtrl.text.trim());
+    final ttOut = double.tryParse(teacherTimeoutCtrl.text.trim());
     return {
       'provider': provider,
       'base_url': baseUrlCtrl.text.trim(),
@@ -107,6 +214,8 @@ class _LlmApiSettingsDialogState extends State<_LlmApiSettingsDialog> {
       'agent_tools_enabled': agentToolsEnabled,
       'fallback_to_kilo': fallbackToKilo,
       'supports_vision': supportsVision,
+      if (tOut != null) 'timeout': tOut,
+      if (ttOut != null) 'teacher_timeout': ttOut,
     };
   }
 
@@ -166,6 +275,75 @@ class _LlmApiSettingsDialogState extends State<_LlmApiSettingsDialog> {
     }
   }
 
+  Future<void> _saveCurrentAsProfile() async {
+    if (busy) return;
+    final name = profileNameCtrl.text.trim();
+    if (name.isEmpty) {
+      setState(() => statusNote = '请先填写要保存的自定义方案名称（例如：我的中转站 / DeepSeek）。');
+      return;
+    }
+    setState(() {
+      busy = true;
+      statusNote = '正在保存自定义 API 方案「$name」…';
+    });
+    try {
+      final res = await widget.api.saveLlmProfile({'name': name, ..._collectPayload()});
+      if (!mounted) return;
+      setState(() {
+        savedProfiles = (res['profiles'] as List? ?? [])
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        profileNameCtrl.clear();
+        statusNote = '已保存自定义 API 方案「$name」，后续可随时一键切换。';
+      });
+    } catch (e) {
+      if (mounted) setState(() => statusNote = '保存方案失败：$e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _activateProfile(String name) async {
+    if (busy) return;
+    setState(() {
+      busy = true;
+      statusNote = '正在切换到自定义 API 方案「$name」并热重载…';
+    });
+    try {
+      final res = await widget.api.activateLlmProfile(name);
+      if (!mounted) return;
+      setState(() {
+        _applyConfigMap(res);
+        statusNote = '已切换并生效方案「$name」。';
+      });
+    } catch (e) {
+      if (mounted) setState(() => statusNote = '切换方案失败：$e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _deleteProfile(String name) async {
+    if (busy) return;
+    setState(() => busy = true);
+    try {
+      final res = await widget.api.deleteLlmProfile(name);
+      if (!mounted) return;
+      setState(() {
+        savedProfiles = (res['profiles'] as List? ?? [])
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        statusNote = '已删除方案「$name」。';
+      });
+    } catch (e) {
+      if (mounted) setState(() => statusNote = '删除方案失败：$e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   Future<void> _save() async {
     if (busy) return;
     setState(() {
@@ -210,11 +388,11 @@ class _LlmApiSettingsDialogState extends State<_LlmApiSettingsDialog> {
         children: [
           Icon(Icons.api, size: 20, color: Color(0xFF5EC8E8)),
           SizedBox(width: 8),
-          Text('大模型 API 配置（对话 · 干活 · 带小模型）'),
+          Text('自定义大模型 API 接口（对话 · 干活 · 带小模型）'),
         ],
       ),
       content: SizedBox(
-        width: 620,
+        width: 660,
         child: loading
             ? const Padding(
                 padding: EdgeInsets.all(24),
@@ -226,9 +404,45 @@ class _LlmApiSettingsDialogState extends State<_LlmApiSettingsDialog> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      '支持任意 OpenAI 兼容中转站 / 官方 API。配置后同时驱动：对话、原生工具调用干活、遇卡自愈决策、以及实机与离线带教液态小模型（Liquid CfC）。',
+                      '支持内置免 Key 公益代理，也支持任意 OpenAI 兼容自定义 API（中转站 / DeepSeek / OpenRouter / 硅基流动 / 本地 Ollama）。保存后同时驱动对话、13 项工具干活、遇卡自愈与带教液态小模型（Liquid CfC）。',
                       style: TextStyle(fontSize: 12, color: Colors.white60, height: 1.45),
                     ),
+                    const SizedBox(height: 10),
+                    const Text('快捷接口预设（一键填充）：', style: TextStyle(fontSize: 11.5, color: Colors.white60)),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final preset in _kApiPresets)
+                          ActionChip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text(preset.label, style: const TextStyle(fontSize: 11.5)),
+                            onPressed: busy ? null : () => _applyPreset(preset),
+                          ),
+                      ],
+                    ),
+                    if (savedProfiles.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      const Text('已保存的自定义 API 方案（点击一键切换生效）：', style: TextStyle(fontSize: 11.5, color: Color(0xFF91E6DF))),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final prof in savedProfiles)
+                            InputChip(
+                              visualDensity: VisualDensity.compact,
+                              label: Text(
+                                '${prof['name']} · ${prof['model'] ?? prof['provider']}',
+                                style: const TextStyle(fontSize: 11.5),
+                              ),
+                              onPressed: busy ? null : () => _activateProfile('${prof['name']}'),
+                              onDeleted: busy ? null : () => _deleteProfile('${prof['name']}'),
+                            ),
+                        ],
+                      ),
+                    ],
                     const SizedBox(height: 12),
                     SegmentedButton<String>(
                       segments: const [
@@ -255,7 +469,7 @@ class _LlmApiSettingsDialogState extends State<_LlmApiSettingsDialog> {
                     TextField(
                       controller: baseUrlCtrl,
                       decoration: const InputDecoration(
-                        labelText: 'API Base URL（例如 https://api.example.com/v1）',
+                        labelText: '自定义 API Base URL（例如 https://api.example.com/v1）',
                         filled: true,
                         fillColor: Color(0x14FFFFFF),
                         isDense: true,
@@ -271,7 +485,7 @@ class _LlmApiSettingsDialogState extends State<_LlmApiSettingsDialog> {
                             decoration: InputDecoration(
                               labelText: hasSavedKey
                                   ? 'API Key（已保存：$savedKeyMasked，留空保持不变）'
-                                  : 'API Key（sk-...；Kilo 免费池可留空）',
+                                  : 'API Key（sk-...；公益内置代理 / Kilo / Ollama 可留空）',
                               filled: true,
                               fillColor: const Color(0x14FFFFFF),
                               isDense: true,
@@ -361,15 +575,70 @@ class _LlmApiSettingsDialogState extends State<_LlmApiSettingsDialog> {
                       ],
                     ),
                     const SizedBox(height: 10),
-                    TextField(
-                      controller: modelsChainCtrl,
-                      decoration: const InputDecoration(
-                        labelText: '备选顺延模型链（英文逗号分隔，限流/超时自动切换）',
-                        hintText: 'model-primary, model-backup-1, model-backup-2',
-                        filled: true,
-                        fillColor: Color(0x14FFFFFF),
-                        isDense: true,
-                      ),
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: TextField(
+                            controller: modelsChainCtrl,
+                            decoration: const InputDecoration(
+                              labelText: '备选顺延模型链（逗号分隔，限流/超时自动切换）',
+                              hintText: 'model-primary, model-backup-1, model-backup-2',
+                              filled: true,
+                              fillColor: Color(0x14FFFFFF),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: timeoutCtrl,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: '对话超时(s)',
+                              filled: true,
+                              fillColor: Color(0x14FFFFFF),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: teacherTimeoutCtrl,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: '带教超时(s)',
+                              filled: true,
+                              fillColor: Color(0x14FFFFFF),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: profileNameCtrl,
+                            decoration: const InputDecoration(
+                              labelText: '另存为自定义方案（可选，如：我的DeepSeek / 自建中转）',
+                              filled: true,
+                              fillColor: Color(0x14FFFFFF),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        OutlinedButton.icon(
+                          onPressed: busy ? null : _saveCurrentAsProfile,
+                          icon: const Icon(Icons.bookmark_add_outlined, size: 16),
+                          label: const Text('保存方案'),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 8),
                     SwitchListTile(

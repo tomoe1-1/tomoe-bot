@@ -195,6 +195,24 @@ class BotApi {
   Future<Map<String, dynamic>> testLlmConfig([Map<String, dynamic>? body]) =>
       control('llm/test', body ?? <String, dynamic>{});
 
+  Future<Map<String, dynamic>> saveLlmProfile(Map<String, dynamic> body) =>
+      control('llm/profiles', body);
+
+  Future<Map<String, dynamic>> activateLlmProfile(String name) =>
+      control('llm/profiles/${Uri.encodeComponent(name)}/activate', <String, dynamic>{});
+
+  Future<Map<String, dynamic>> deleteLlmProfile(String name) async {
+    final uri = Uri.parse(controlBase).resolve('/tomoe-ai/llm/profiles/${Uri.encodeComponent(name)}');
+    final req = await client.openUrl('DELETE', uri).timeout(const Duration(seconds: 8));
+    final response = await req.close().timeout(const Duration(seconds: 30));
+    final text = await utf8.decoder.bind(response).join().timeout(const Duration(seconds: 30));
+    final decoded = decodeChatTransport(text);
+    if (response.statusCode >= 400 || decoded['ok'] == false) {
+      throw HttpException('HTTP ${response.statusCode}: $text');
+    }
+    return decoded;
+  }
+
   Future<Map<String, dynamic>> agentTools() async {
     try {
       return await control('agent/tools');
