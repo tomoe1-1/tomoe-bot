@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 import 'api.dart';
+import 'bot_update_dialog.dart';
 import 'chat_content.dart';
 import 'goal_panel.dart';
 import 'emulator_manager_dialog.dart';
@@ -1208,6 +1209,10 @@ class _WorkbenchState extends State<Workbench> {
                 },
                 onSettings: settings,
                 onApiSettings: openLlmApiSettings,
+                onCheckBotUpdate: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => const BotUpdateDialog(),
+                ),
                 projectFolders: projectFolders,
                 onProjectFoldersChanged: (next) {
                   setState(() => projectFolders = next);

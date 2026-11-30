@@ -13,6 +13,7 @@ class SceneSidebar extends StatelessWidget {
   final ValueChanged<int> onSelect;
   final VoidCallback onSettings;
   final VoidCallback? onApiSettings;
+  final VoidCallback onCheckBotUpdate;
   final List<Map<String, dynamic>> projectFolders;
   final ValueChanged<List<Map<String, dynamic>>>? onProjectFoldersChanged;
   final ValueChanged<String>? onInsertFileToChat;
@@ -23,6 +24,7 @@ class SceneSidebar extends StatelessWidget {
     required this.onSelect,
     required this.onSettings,
     this.onApiSettings,
+    required this.onCheckBotUpdate,
     this.projectFolders = const [],
     this.onProjectFoldersChanged,
     this.onInsertFileToChat,
@@ -37,6 +39,10 @@ class SceneSidebar extends StatelessWidget {
     Icons.psychology_outlined,
   ];
   static const _labels = ['对话空间', '任务中心', '运行记录', '流程与定时', '自动学习'];
+  static final _utilityButtonStyle = TextButton.styleFrom(
+    visualDensity: VisualDensity.compact,
+    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+  );
 
   @override
   Widget build(BuildContext context) => Container(
@@ -139,13 +145,21 @@ class SceneSidebar extends StatelessWidget {
               if (onApiSettings != null)
                 TextButton.icon(
                   onPressed: onApiSettings,
+                  style: _utilityButtonStyle,
                   icon: const Icon(Icons.api, size: 17, color: sceneAccent),
                   label: const Text('自定义 API 接口'),
                 ),
               TextButton.icon(
                 onPressed: onSettings,
+                style: _utilityButtonStyle,
                 icon: const Icon(Icons.tune, size: 17),
                 label: const Text('连接设置'),
+              ),
+              TextButton.icon(
+                onPressed: onCheckBotUpdate,
+                style: _utilityButtonStyle,
+                icon: const Icon(Icons.system_update_alt_outlined, size: 17),
+                label: const Text('检查 Bot 更新'),
               ),
               const SizedBox(height: 14),
               const Row(

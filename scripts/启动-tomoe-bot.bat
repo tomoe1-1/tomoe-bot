@@ -17,12 +17,12 @@ if not defined TOMOE_AI_HOME (
     )
 )
 
-echo [tomoe-bot 0.7.1+29] Bot Dir : %TOMOE_BOT_HOME%
-echo [tomoe-bot 0.7.1+29] Port    : %TOMOE_PORT%
+echo [tomoe-bot] Bot Dir : %TOMOE_BOT_HOME%
+echo [tomoe-bot] Port    : %TOMOE_PORT%
 if defined TOMOE_AI_HOME (
-    echo [tomoe-bot 0.7.1+29] AI Dir  : %TOMOE_AI_HOME%
+    echo [tomoe-bot] AI Dir  : %TOMOE_AI_HOME%
 ) else (
-    echo [tomoe-bot 0.7.1+29] AI Dir  : not detected ^(set TOMOE_AI_HOME if needed^)
+    echo [tomoe-bot] AI Dir  : not detected ^(set TOMOE_AI_HOME if needed^)
 )
 
 :: Check control service :%TOMOE_PORT% (includes local ONNX PP-OCRv6 + OpenCV + contribution/update; no OAS 22268)
