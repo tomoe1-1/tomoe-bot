@@ -572,6 +572,38 @@ class BotApi {
 
   Future<Map<String, dynamic>> rollbackUpdate() => control('update/rollback', <String, dynamic>{});
 
+  // --- 多开模拟器探测与自动拉起（模拟器 + 阴阳师游戏）---
+
+  Future<Map<String, dynamic>> emulators({bool includeGame = true}) async {
+    try {
+      return await control('emulators?include_game=${includeGame ? 'true' : 'false'}');
+    } catch (_) {
+      return <String, dynamic>{};
+    }
+  }
+
+  Future<Map<String, dynamic>> ensureEmulators({
+    String? target,
+    List<String>? targets,
+    bool launchEmulator = true,
+    bool launchGame = true,
+    int waitEmulatorSeconds = 90,
+    int waitGameSeconds = 25,
+  }) =>
+      request(
+        Uri.parse(controlBase).resolve('/tomoe-ai/emulators/ensure').toString(),
+        <String, dynamic>{
+          if (targets != null && targets.isNotEmpty)
+            'targets': targets
+          else
+            'target': (target != null && target.trim().isNotEmpty) ? target.trim() : 'all',
+          'launch_emulator': launchEmulator,
+          'launch_game': launchGame,
+          'wait_emulator_s': waitEmulatorSeconds,
+          'wait_game_s': waitGameSeconds,
+        },
+      ).timeout(const Duration(seconds: 150));
+
   Future<Map<String, dynamic>> control(String path, [Map<String, dynamic>? body]) =>
       request(Uri.parse(controlBase).resolve('/tomoe-ai/$path').toString(), body)
           .timeout(const Duration(seconds: 120));

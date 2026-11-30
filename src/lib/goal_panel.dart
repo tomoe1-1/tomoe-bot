@@ -20,12 +20,14 @@ class GoalPanel extends StatefulWidget {
   final ValueChanged<Map<String, dynamic>?>? onGoalChanged;
   final bool autoRunMode;
   final ValueChanged<bool>? onAutoRunModeChanged;
+  final String activeProfile;
   const GoalPanel({
     super.key,
     required this.api,
     this.onGoalChanged,
     this.autoRunMode = false,
     this.onAutoRunModeChanged,
+    this.activeProfile = 'tomoe1',
   });
   @override
   State<GoalPanel> createState() => GoalPanelState();
@@ -111,14 +113,18 @@ class GoalPanelState extends State<GoalPanel> {
     }
   }
 
-  Future<void> prepare(List<String> steps, int budget, {String text = ''}) async {
+  Future<void> prepare(List<String> steps, int budget, {String text = '', String? profile}) async {
     if (busy) return;
     setState(() => busy = true);
     try {
+      final targetProfile = (profile ?? widget.activeProfile).trim().isEmpty
+          ? 'tomoe1'
+          : (profile ?? widget.activeProfile).trim();
       final data = await widget.api.control('goals/prepare', {
         'steps': steps,
         'max_actions': budget,
         'text': text,
+        'config': targetProfile,
       });
       if (mounted) {
         final next = Map<String, dynamic>.from(data['goal']);

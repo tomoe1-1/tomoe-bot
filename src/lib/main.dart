@@ -8,6 +8,7 @@ import 'package:window_manager/window_manager.dart';
 import 'api.dart';
 import 'chat_content.dart';
 import 'goal_panel.dart';
+import 'emulator_manager_dialog.dart';
 import 'learning_panel.dart';
 import 'llm_settings_dialog.dart';
 import 'theme.dart';
@@ -117,14 +118,17 @@ class _WorkbenchState extends State<Workbench> {
   Map<String, dynamic> ocrHealth = {};
   Map<String, dynamic> updateStatus = {};
   Map<String, dynamic> llmConfig = {};
+  Map<String, dynamic> emulatorSummary = {};
+  List<Map<String, dynamic>> emulatorInstances = [];
   String? customControlBase;
+  String? customTomoeAiDir;
   List<Map<String, dynamic>> tasks = [];
   int page = 0, limit = 45;
   String taskFilter = 'all'; // all | supported | data | learned
   String? selected, image, busyTask;
   String connection = '正在连接', error = '', notice = '', query = '';
   bool sending = false, refreshing = false;
-  bool modelStarting = false, modelReady = false;
+  bool modelStarting = false, modelReady = false, aiStackStarting = false;
   String modelNotice = '';
   List<Map<String, dynamic>> availableModels = [];
   String selectedModel = '';
@@ -171,6 +175,9 @@ class _WorkbenchState extends State<Workbench> {
         savedStateExtras = Map<String, dynamic>.from(saved);
         final savedControl = (saved['control_base'] as String?)?.trim();
         customControlBase = (savedControl != null && savedControl.isNotEmpty) ? savedControl : null;
+        final savedAiDir = ModelLauncher.normalizePath('${saved['tomoe_ai_dir'] ?? ''}');
+        customTomoeAiDir = savedAiDir.isNotEmpty ? savedAiDir : null;
+        ModelLauncher.configuredAiHome = customTomoeAiDir;
         if (widget.apiOverride == null) {
           api.close();
           api = BotApi(saved['base'] as String? ?? api.base, controlBase: customControlBase);
@@ -218,6 +225,10 @@ class _WorkbenchState extends State<Workbench> {
         'control_base': customControlBase
       else
         'control_base': null,
+      if (customTomoeAiDir != null && customTomoeAiDir!.isNotEmpty)
+        'tomoe_ai_dir': customTomoeAiDir
+      else
+        'tomoe_ai_dir': null,
       'messages': messages,
       if (projectFolders.isNotEmpty || savedStateExtras.containsKey('project_folders'))
         'project_folders': projectFolders,
@@ -290,6 +301,7 @@ class _WorkbenchState extends State<Workbench> {
         api.ocrHealth(),
         api.updateStatus(),
         api.llmConfig(),
+        api.emulators(),
       ]);
       if (!mounted) return;
       final catalogById = <String, Map<String, dynamic>>{};
@@ -314,6 +326,11 @@ class _WorkbenchState extends State<Workbench> {
         ocrHealth = responses[9];
         updateStatus = responses[10];
         llmConfig = responses[11];
+        emulatorSummary = responses[12];
+        emulatorInstances = (emulatorSummary['instances'] as List? ?? [])
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
         if (selectedModel.isNotEmpty &&
             models.isNotEmpty &&
             !models.any((m) => '${m['id'] ?? ''}' == selectedModel)) {
@@ -357,6 +374,9 @@ class _WorkbenchState extends State<Workbench> {
         connection = '服务已连接';
         error = '';
       });
+      if (model == null && ModelLauncher.supports(api.base) && !controlLaunchAttempted) {
+        unawaited(ensureControlService());
+      }
       oasxScheduler.ensureCatalogTasks(tasks);
       if (newAgentMessage) {
         _scrollToLatestChat();
@@ -379,51 +399,23 @@ class _WorkbenchState extends State<Workbench> {
     }
   }
 
+  void _showToast(String text, {bool isError = false}) {
+    if (!mounted || text.trim().isEmpty) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(text, style: const TextStyle(color: Colors.white, fontSize: 12.5)),
+        backgroundColor: isError ? const Color(0xCC9A2E2E) : const Color(0xEE132433),
+        behavior: SnackBarBehavior.floating,
+        duration: Duration(seconds: isError ? 5 : 4),
+      ),
+    );
+  }
+
   Future<void> startModel() async {
-    if (modelStarting) return;
-    if (!ModelLauncher.supports(api.base)) {
-      setState(() => modelNotice = '启动入口仅支持本机 http://127.0.0.1:22300，请在连接设置中切回本地服务。');
-      return;
-    }
-    final localApi = BotApi(api.base);
-    setState(() {
-      modelStarting = true;
-      modelNotice = '正在检查对话服务（Kilo / OFM 网关）…';
-    });
-    try {
-      var ready = await ModelLauncher.probe(localApi);
-      if (ready == null) {
-        await ModelLauncher.launch();
-        final elapsed = Stopwatch()..start();
-        while (mounted && elapsed.elapsed < const Duration(minutes: 2)) {
-          setState(() => modelNotice = '正在启动对话服务(:22300)… ${elapsed.elapsed.inSeconds} 秒');
-          await Future<void>.delayed(const Duration(seconds: 2));
-          if (!mounted) return;
-          ready = await ModelLauncher.probe(localApi);
-          if (ready != null) break;
-        }
-      }
-      if (!mounted) return;
-      if (ready == null) {
-        final log = await ModelLauncher.diagnostics();
-        if (mounted) setState(() => modelNotice = '对话服务尚未就绪；可点刷新。日志：\n$log');
-      } else {
-        final model = ready;
-        final provider = '${model['provider'] ?? 'kilo'}';
-        final mid = '${model['model'] ?? ''}';
-        setState(() {
-          modelReady = true;
-          health = model;
-          modelNotice = '对话已就绪 · $provider · $mid';
-        });
-        if (widget.connectOnStart) unawaited(refresh());
-      }
-    } catch (e) {
-      if (mounted) setState(() => modelNotice = '对话服务启动失败：$e');
-    } finally {
-      localApi.close();
-      if (mounted) setState(() => modelStarting = false);
-    }
+    await launchTomoeAiServices(force: true, showFeedback: true);
   }
 
   Future<void> attach() async {
@@ -475,6 +467,34 @@ class _WorkbenchState extends State<Workbench> {
       notice = '大模型 API 配置已保存并热重载，正在刷新可用模型列表…';
     });
     await refresh();
+  }
+
+  Future<void> openEmulatorManager() async {
+    final activeProf = oasxScheduler.activeProfile.isEmpty ? 'tomoe1' : oasxScheduler.activeProfile;
+    await showEmulatorManagerDialog(
+      context,
+      api: api,
+      activeProfile: activeProf,
+      initialInstances: emulatorInstances,
+      onSelectProfile: (prof) {
+        if (!oasxScheduler.profiles.containsKey(prof)) {
+          oasxScheduler.addProfile(prof);
+        } else {
+          oasxScheduler.selectProfile(prof);
+        }
+        _showToast('当前工作台实例已切换为 $prof');
+      },
+      onSummaryUpdated: (summary) {
+        if (!mounted) return;
+        setState(() {
+          emulatorSummary = summary;
+          emulatorInstances = (summary['instances'] as List? ?? [])
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+        });
+      },
+    );
   }
 
   Future<void> send({String? overrideText, String? overrideModel}) async {
@@ -770,32 +790,95 @@ class _WorkbenchState extends State<Workbench> {
 
   Future<void> ensureControlService() async {
     if (!widget.connectOnStart || controlLaunchAttempted || !Platform.isWindows) return;
-    controlLaunchAttempted = true;
-    try {
-      final aiDir = ModelLauncher.aiHome.replaceAll('/', '\\');
-      final vbs = '$aiDir\\start-hidden.vbs';
-      if (await File(vbs).exists()) {
-        await Process.start(
-          'wscript.exe',
-          [vbs],
-          workingDirectory: aiDir,
-          mode: ProcessStartMode.detached,
-        );
-        if (mounted) setState(() => notice = '正在静默拉起控制服务（不会自动开打）…');
-        return;
+    await launchTomoeAiServices(force: false, showFeedback: false);
+  }
+
+  Future<void> launchTomoeAiServices({bool force = false, bool showFeedback = false}) async {
+    if (aiStackStarting || modelStarting) return;
+    if (!force && (!widget.connectOnStart || controlLaunchAttempted || !Platform.isWindows)) return;
+    if (!ModelLauncher.supportsControl(api.controlBase) && !ModelLauncher.supports(api.base)) {
+      const msg = '拉起入口仅支持本机服务地址（127.0.0.1 / localhost），当前为远端地址。';
+      if (mounted) {
+        setState(() {
+          notice = msg;
+          modelNotice = msg;
+        });
+        if (showFeedback) _showToast(msg, isError: true);
       }
-      final startAll = '${Directory(aiDir).parent.path}\\start_all.ps1';
-      if (await File(startAll).exists()) {
-        await Process.start(
-          'powershell.exe',
-          ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', startAll, '-NoBot'],
-          workingDirectory: Directory(aiDir).parent.path,
-          mode: ProcessStartMode.detached,
-        );
-        if (mounted) setState(() => notice = '正在拉起集成发行版控制服务（不会自动开打）…');
+      return;
+    }
+    controlLaunchAttempted = true;
+    final aiDir = ModelLauncher.resolveAiHome(customTomoeAiDir);
+    final inspection = ModelLauncher.inspectAiHome(aiDir);
+    if (!inspection.isValid) {
+      final msg = 'Tomoe AI 目录无效（$aiDir）：${inspection.summary}';
+      if (mounted) {
+        setState(() {
+          notice = msg;
+          modelNotice = msg;
+        });
+        if (showFeedback) _showToast(msg, isError: true);
+      }
+      return;
+    }
+
+    final localApi = BotApi(api.base, controlBase: customControlBase);
+    setState(() {
+      aiStackStarting = true;
+      modelStarting = true;
+      modelNotice = '正在从 $aiDir 拉起 Tomoe AI（不会自动执行游戏任务）…';
+      notice = modelNotice;
+    });
+    try {
+      final report = await ModelLauncher.launchStack(
+        localApi,
+        aiDir: aiDir,
+        timeout: const Duration(seconds: 35),
+        onProgress: (statusText) {
+          if (mounted) {
+            setState(() {
+              modelNotice = statusText;
+              notice = statusText;
+            });
+          }
+        },
+      );
+      if (!mounted) return;
+      var msg = report.message;
+      if (!report.controlOnline && ModelLauncher.supportsControl(api.controlBase)) {
+        final diag = await ModelLauncher.diagnostics(aiDir);
+        msg = '${report.message}\n$diag';
+      }
+      setState(() {
+        modelReady = report.chatOnline || report.controlOnline;
+        modelNotice = msg;
+        notice = msg;
+      });
+      if (showFeedback) {
+        _showToast(report.message, isError: !report.controlOnline && ModelLauncher.supportsControl(api.controlBase));
+      }
+      if (widget.connectOnStart) {
+        unawaited(refresh());
+        unawaited(refreshLoop());
+        unawaited(goalKey.currentState?.load());
       }
     } catch (e) {
-      if (mounted) setState(() => notice = '控制服务拉起失败：$e');
+      final msg = 'Tomoe AI 拉起失败：$e';
+      if (mounted) {
+        setState(() {
+          modelNotice = msg;
+          notice = msg;
+        });
+        if (showFeedback) _showToast(msg, isError: true);
+      }
+    } finally {
+      localApi.close();
+      if (mounted) {
+        setState(() {
+          aiStackStarting = false;
+          modelStarting = false;
+        });
+      }
     }
   }
 
@@ -844,91 +927,65 @@ class _WorkbenchState extends State<Workbench> {
   }
 
   Future<void> settings() async {
-    final field = TextEditingController(text: api.base);
-    final controlField = TextEditingController(text: customControlBase ?? '');
-    final result = await showDialog<(String, String)>(
+    final autoDetectedAi = ModelLauncher.autoDetectedAiHome();
+    final result = await showDialog<({String base, String control, String aiDir, bool launchNow, bool openApi})>(
       context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('服务连接地址'),
-        content: SizedBox(
-          width: 460,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              TextField(
-                controller: field,
-                decoration: const InputDecoration(
-                  labelText: '对话网关地址（默认 http://127.0.0.1:22300）',
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: controlField,
-                decoration: InputDecoration(
-                  labelText: '控制端地址（留空自动跟随 TOMOE_PORT / 22271）',
-                  hintText: BotApi.defaultControlBaseFor(api.base),
-                ),
-              ),
-              const SizedBox(height: 14),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      '当前外部 API：${llmConfig['provider'] ?? '未读取'}'
-                      '${'${llmConfig['agent_model'] ?? llmConfig['model'] ?? ''}'.isNotEmpty ? ' · ${llmConfig['agent_model'] ?? llmConfig['model']}' : ''}',
-                      style: const TextStyle(fontSize: 12, color: Colors.white70),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      Navigator.pop(c);
-                      unawaited(openLlmApiSettings());
-                    },
-                    icon: const Icon(Icons.api, size: 15),
-                    label: const Text('配置大模型 API'),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(c), child: const Text('取消')),
-          FilledButton(
-            onPressed: () => Navigator.pop(c, (field.text.trim(), controlField.text.trim())),
-            child: const Text('连接'),
-          ),
-        ],
+      builder: (c) => _ConnectionSettingsDialog(
+        initialBase: api.base,
+        initialControl: customControlBase ?? '',
+        initialAiDir: customTomoeAiDir ?? '',
+        autoDetectedAi: autoDetectedAi,
+        defaultControlHint: BotApi.defaultControlBaseFor(api.base),
+        llmSummary: '${llmConfig['provider'] ?? '未读取'}'
+            '${'${llmConfig['agent_model'] ?? llmConfig['model'] ?? ''}'.isNotEmpty ? ' · ${llmConfig['agent_model'] ?? llmConfig['model']}' : ''}',
       ),
     );
-    field.dispose();
-    controlField.dispose();
     if (result == null || !mounted) return;
-    final (value, ctrlValue) = result;
+    if (result.openApi) {
+      unawaited(openLlmApiSettings());
+      return;
+    }
+    final value = result.base;
+    final ctrlValue = result.control;
+    final aiDirValue = result.aiDir;
     final uri = Uri.tryParse(value);
     if (uri == null || uri.host.isEmpty || !['http', 'https'].contains(uri.scheme)) {
       setState(() => notice = '请输入完整的 http 或 https 对话服务地址');
+      _showToast(notice, isError: true);
       return;
     }
     if (ctrlValue.isNotEmpty) {
       final ctrlUri = Uri.tryParse(ctrlValue);
       if (ctrlUri == null || ctrlUri.host.isEmpty || !['http', 'https'].contains(ctrlUri.scheme)) {
         setState(() => notice = '控制端地址无效，请输入完整的 http 或 https 地址或留空');
+        _showToast(notice, isError: true);
         return;
       }
     }
+    if (aiDirValue.isNotEmpty && !Directory(aiDirValue).existsSync()) {
+      setState(() => notice = 'Tomoe AI 文件夹不存在：$aiDirValue');
+      _showToast(notice, isError: true);
+      return;
+    }
     customControlBase = ctrlValue.isNotEmpty ? ctrlValue : null;
-    api.close();
-    api = BotApi(value, controlBase: customControlBase);
+    customTomoeAiDir = aiDirValue.isNotEmpty ? aiDirValue : null;
+    ModelLauncher.configuredAiHome = customTomoeAiDir;
+    controlLaunchAttempted = false;
+    if (widget.apiOverride == null) {
+      api.close();
+      api = BotApi(value, controlBase: customControlBase);
+    }
     try {
       await persist();
     } catch (e) {
-      if (mounted) setState(() => notice = '地址保存失败：$e');
+      if (mounted) setState(() => notice = '设置保存失败：$e');
     }
-    await refresh();
+    if (result.launchNow) {
+      await launchTomoeAiServices(force: true, showFeedback: true);
+    } else {
+      if (widget.connectOnStart) await refresh();
+      _showToast('连接与 Tomoe AI 目录设置已保存');
+    }
   }
 
   @override
@@ -1056,6 +1113,44 @@ class _WorkbenchState extends State<Workbench> {
               borderColor: snap.nextTaskIsPending ? const Color(0x55F2C14E) : kTomoeLine,
               onTap: () => setState(() => page = 3),
             ),
+            const SizedBox(width: 8),
+            Builder(
+              builder: (_) {
+                final totalEmu = emulatorInstances.length;
+                final runningEmu = emulatorInstances
+                    .where((r) => r['emulator_running'] == true || r['adb_online'] == true)
+                    .length;
+                final fgGames = emulatorInstances.where((r) => r['game_state'] == 'foreground').length;
+                final activeProf = oasxScheduler.activeProfile.isEmpty ? 'tomoe1' : oasxScheduler.activeProfile;
+                final activeRow = emulatorInstances.cast<Map<String, dynamic>?>().firstWhere(
+                      (r) => '${r?['profile'] ?? ''}' == activeProf,
+                      orElse: () => null,
+                    );
+                final activeReady = activeRow != null &&
+                    (activeRow['emulator_running'] == true || activeRow['adb_online'] == true) &&
+                    '${activeRow['game_state'] ?? ''}' == 'foreground';
+                final String emuValue;
+                final Color emuColor;
+                if (totalEmu == 0) {
+                  emuValue = '多开管理';
+                  emuColor = Colors.white70;
+                } else if (activeReady) {
+                  emuValue = '$runningEmu/$totalEmu 在线 · 游戏前台 $fgGames';
+                  emuColor = const Color(0xFF3DDC97);
+                } else {
+                  emuValue = '$runningEmu/$totalEmu 在线 · 点此拉起游戏';
+                  emuColor = Colors.orangeAccent;
+                }
+                return pill(
+                  leading: Icon(Icons.devices_other_rounded, size: 14, color: emuColor),
+                  label: '模拟器/游戏',
+                  value: emuValue,
+                  valueColor: emuColor,
+                  borderColor: emuColor.withValues(alpha: 0.45),
+                  onTap: openEmulatorManager,
+                );
+              },
+            ),
             if (error.isNotEmpty) ...[
               const SizedBox(width: 8),
               Container(
@@ -1164,10 +1259,19 @@ class _WorkbenchState extends State<Workbench> {
                           ),
                           const SizedBox(width: 8),
                           OutlinedButton.icon(
-                            onPressed: modelStarting ? null : startModel,
-                            icon: Icon(modelReady ? Icons.check_circle_outline : Icons.power_settings_new, size: 14),
+                            onPressed: (modelStarting || aiStackStarting) ? null : startModel,
+                            icon: Icon(
+                              modelReady && connection == '服务已连接'
+                                  ? Icons.check_circle_outline
+                                  : Icons.power_settings_new,
+                              size: 14,
+                            ),
                             label: Text(
-                              modelStarting ? '连接中' : modelReady ? '模型已连接' : '启动对话服务',
+                              (modelStarting || aiStackStarting)
+                                  ? '拉起中'
+                                  : (modelReady && connection == '服务已连接')
+                                      ? 'Tomoe AI 已连接'
+                                      : '拉起 Tomoe AI',
                               style: const TextStyle(fontSize: 11),
                             ),
                           ),
@@ -1633,6 +1737,9 @@ class _WorkbenchState extends State<Workbench> {
                             .contains(msgKind)) {
                       actionLabel = msgKind == 'permission_required' ? '前往开启识图权限' : '打开本地视觉与权限面板';
                       onAction = () => _openLearningSection(msgKind == 'screen_inspect' ? 1 : 5);
+                    } else if (assistant && const ['emulator_launch', 'emulators'].contains(msgKind)) {
+                      actionLabel = '打开多开模拟器管理';
+                      onAction = openEmulatorManager;
                     } else if (assistant && msgKind == 'agent_action') {
                       actionLabel = '打开带教与混合决策面板';
                       onAction = () => _openLearningSection(5);
@@ -1754,6 +1861,7 @@ class _WorkbenchState extends State<Workbench> {
               GoalPanel(
                 key: goalKey,
                 api: api,
+                activeProfile: oasxScheduler.activeProfile.isEmpty ? 'tomoe1' : oasxScheduler.activeProfile,
                 autoRunMode: autoRunMode,
                 onAutoRunModeChanged: (v) {
                   setState(() => autoRunMode = v);
@@ -2184,6 +2292,7 @@ class _WorkbenchState extends State<Workbench> {
                 spacing: 16,
                 runSpacing: 8,
                 children: [
+                  Text('Tomoe AI 目录：${ModelLauncher.resolveAiHome(customTomoeAiDir)}', style: const TextStyle(fontSize: 12)),
                   Text('控制端：${api.controlBase}（$connection）', style: const TextStyle(fontSize: 12)),
                   Text('对话网关：${api.base}（${modelReady ? '在线' : '离线'}）', style: const TextStyle(fontSize: 12)),
                   if (modes.isNotEmpty) Text('运行模式：$modes', style: const TextStyle(fontSize: 12)),
@@ -2349,4 +2458,200 @@ String runSummary(Map run) {
   ];
   return '$name：本次运行已结束（${runStatusLabel('$phase')}），动作 ${stats['actions'] ?? 0} 次'
       '${tail.isNotEmpty ? ' · ${tail.join(' · ')}' : ''}。';
+}
+
+class _ConnectionSettingsDialog extends StatefulWidget {
+  final String initialBase;
+  final String initialControl;
+  final String initialAiDir;
+  final String autoDetectedAi;
+  final String defaultControlHint;
+  final String llmSummary;
+
+  const _ConnectionSettingsDialog({
+    required this.initialBase,
+    required this.initialControl,
+    required this.initialAiDir,
+    required this.autoDetectedAi,
+    required this.defaultControlHint,
+    required this.llmSummary,
+  });
+
+  @override
+  State<_ConnectionSettingsDialog> createState() => _ConnectionSettingsDialogState();
+}
+
+class _ConnectionSettingsDialogState extends State<_ConnectionSettingsDialog> {
+  late final TextEditingController field = TextEditingController(text: widget.initialBase);
+  late final TextEditingController controlField = TextEditingController(text: widget.initialControl);
+  late final TextEditingController aiDirField = TextEditingController(text: widget.initialAiDir);
+
+  @override
+  void dispose() {
+    field.dispose();
+    controlField.dispose();
+    aiDirField.dispose();
+    super.dispose();
+  }
+
+  void _submit({required bool launchNow, bool openApi = false}) {
+    Navigator.pop(context, (
+      base: field.text.trim(),
+      control: controlField.text.trim(),
+      aiDir: ModelLauncher.normalizePath(aiDirField.text),
+      launchNow: launchNow,
+      openApi: openApi,
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rawAi = ModelLauncher.normalizePath(aiDirField.text);
+    final effectiveAi = rawAi.isNotEmpty ? rawAi : widget.autoDetectedAi;
+    final inspection = ModelLauncher.inspectAiHome(effectiveAi);
+    final statusColor = inspection.isValid && (inspection.pythonPath != null || inspection.hasLauncherScript)
+        ? const Color(0xFF3DDC97)
+        : Colors.orangeAccent;
+
+    return AlertDialog(
+      title: const Row(
+        children: [
+          Icon(Icons.tune, size: 19, color: kTomoeCyan),
+          SizedBox(width: 8),
+          Text('连接设置与 Tomoe AI 目录'),
+        ],
+      ),
+      content: SizedBox(
+        width: 560,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: aiDirField,
+                      onChanged: (_) => setState(() {}),
+                      decoration: InputDecoration(
+                        labelText: 'Tomoe AI 文件夹（留空自动检测）',
+                        hintText: widget.autoDetectedAi,
+                        suffixIcon: aiDirField.text.trim().isNotEmpty
+                            ? IconButton(
+                                tooltip: '恢复自动检测',
+                                icon: const Icon(Icons.clear, size: 16),
+                                onPressed: () {
+                                  aiDirField.clear();
+                                  setState(() {});
+                                },
+                              )
+                            : null,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: OutlinedButton.icon(
+                      onPressed: () async {
+                        final initial = Directory(effectiveAi).existsSync() ? effectiveAi : null;
+                        final picked = await FilePicker.platform.getDirectoryPath(
+                          dialogTitle: '选择 Tomoe AI 文件夹',
+                          initialDirectory: initial,
+                        );
+                        if (picked != null && picked.trim().isNotEmpty && mounted) {
+                          aiDirField.text = ModelLauncher.normalizePath(picked);
+                          setState(() {});
+                        }
+                      },
+                      icon: const Icon(Icons.folder_open_outlined, size: 16),
+                      label: const Text('选择文件夹'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: statusColor.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: statusColor.withValues(alpha: 0.4)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${inspection.isValid ? '✓' : '!'} ${inspection.summary}',
+                      style: TextStyle(fontSize: 12, color: statusColor, fontWeight: FontWeight.w500),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '当前生效目录：$effectiveAi${rawAi.isEmpty ? '（自动检测）' : '（已自定义）'}',
+                      style: const TextStyle(fontSize: 11, color: Colors.white60),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                '配置 Tomoe AI 文件夹后，tomoe-bot 启动或点击下方「保存并直接拉起」会直接启动 Tomoe AI 控制端与对话服务（绝不自动运行游戏任务）。',
+                style: TextStyle(fontSize: 11.5, color: Colors.white54, height: 1.4),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: field,
+                decoration: const InputDecoration(
+                  labelText: '对话网关地址（默认 http://127.0.0.1:22300）',
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: controlField,
+                decoration: InputDecoration(
+                  labelText: '控制端地址（留空自动跟随 TOMOE_PORT / 22271）',
+                  hintText: widget.defaultControlHint,
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '当前外部 API：${widget.llmSummary}',
+                      style: const TextStyle(fontSize: 12, color: Colors.white70),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    onPressed: () => _submit(launchNow: false, openApi: true),
+                    icon: const Icon(Icons.api, size: 15),
+                    label: const Text('配置大模型 API'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+        OutlinedButton(
+          onPressed: () => _submit(launchNow: false),
+          child: const Text('保存并连接'),
+        ),
+        FilledButton.icon(
+          onPressed: () => _submit(launchNow: true),
+          icon: const Icon(Icons.rocket_launch_outlined, size: 16),
+          label: const Text('保存并直接拉起 Tomoe AI'),
+        ),
+      ],
+    );
+  }
 }
