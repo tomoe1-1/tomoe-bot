@@ -35,8 +35,16 @@ class _Phase5MockApi extends BotApi {
     List<Map<String, String>> history = const [],
     String? model,
     bool? useTools,
+    String? profile,
+    List<String>? targetProfiles,
   }) async {
-    calls.add(('chat:$model', {'text': text, 'model': model, if (useTools != null) 'use_tools': useTools}));
+    calls.add(('chat:$model', {
+      'text': text,
+      'model': model,
+      if (useTools != null) 'use_tools': useTools,
+      if (profile != null) 'profile': profile,
+      if (targetProfiles != null) 'target_profiles': targetProfiles,
+    }));
     if (chatReplies.isNotEmpty) return chatReplies.removeAt(0);
     return {'reply': '默认中文回复', 'final': '默认中文回复', 'source': 'model', 'kind': 'model', 'used_model': model ?? 'kilo-auto/free'};
   }
@@ -44,7 +52,7 @@ class _Phase5MockApi extends BotApi {
   @override
   Future<Map<String, dynamic>> control(String path, [Map<String, dynamic>? body]) async {
     calls.add((path, body));
-    if (path == 'goals/current') return {'goal': goal, 'device': {'state': 'free', 'owners': [], 'reason': '空闲'}};
+    if (path.startsWith('goals/current')) return {'goal': goal, 'device': {'state': 'free', 'owners': [], 'reason': '空闲'}};
     if (path.endsWith('/abandon')) {
       goal = {...goal!, 'state': 'abandoned', 'reason': '未完成搁置，不是完成'};
       return {'goal': goal, 'executed': false, 'completed': false};
@@ -589,6 +597,57 @@ void main() {
       await tester.pumpWidget(const SizedBox());
       api.close();
     });
+
+    testWidgets('keeps GoalPanel compact by default and expands verification details on demand', (tester) async {
+      final api = _Phase5MockApi();
+      api.goal = {
+        'id': 'g-compact',
+        'run_id': '694af9bc',
+        'state': 'abandoned',
+        'name': 'live-verify-tomoe2-DailyTrifles',
+        'steps': ['DailyTrifles'],
+        'index': 0,
+        'reason': '未完成搁置，不是完成',
+        'last_result': {
+          'id': '694af9bc',
+          'status': 'finished',
+          'reason': 'progress',
+          'stats': {
+            'actions': 7,
+            'reason': 'progress',
+            'courtyard_verified': true,
+          },
+        },
+        'last_verification': {
+          'task': 'DailyTrifles',
+          'run_id': '694af9bc',
+          'state': 'needs_verification',
+          'partial': true,
+          'reason': '现有计数/已处理标签仅是局部观察；没有明确任务完成证明，待验证',
+        },
+      };
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: GoalPanel(api: api, activeProfile: 'tomoe2')),
+      ));
+      await tester.pump();
+
+      expect(find.text('每日琐事'), findsOneWidget);
+      expect(find.textContaining('终态结果：局部进展 · 动作 7 次'), findsOneWidget);
+      expect(find.text('已安全回庭院 (page_main)'), findsOneWidget);
+      expect(find.textContaining('复用现有 model 执行器'), findsNothing);
+      expect(find.textContaining('现有计数/已处理标签仅是局部观察'), findsNothing);
+
+      await tester.tap(find.text('详情'));
+      await tester.pump();
+      expect(find.textContaining('现有计数/已处理标签仅是局部观察'), findsOneWidget);
+
+      await tester.tap(find.text('收起'));
+      await tester.pump();
+      expect(find.textContaining('现有计数/已处理标签仅是局部观察'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox());
+      api.close();
+    });
   });
 
   group('Workbench auto-Chinese fallback', () {
@@ -875,7 +934,7 @@ void main() {
         await api.applyUpdate(confirm: true);
         await api.rollbackUpdate();
         await api.llmConfig();
-        await api.saveLlmConfig({'provider': 'openai', 'base_url': 'https://example.test/v1', 'model': 'wujing-285b'});
+        await api.saveLlmConfig({'provider': 'openai', 'base_url': 'https://example.test/v1', 'model': 'custom-chat-a'});
         await api.fetchLlmModels({'provider': 'openai', 'base_url': 'https://example.test/v1'});
         await api.testLlmConfig({'provider': 'openai', 'base_url': 'https://example.test/v1'});
         await api.saveLlmProfile({'name': '自定义中转', 'provider': 'openai', 'base_url': 'https://example.test/v1', 'model': 'm1'});
@@ -931,6 +990,21 @@ void main() {
         await sub.cancel();
         await server.close(force: true);
       }, _RealHttpOverrides());
+    });
+
+    test('agent diagnostic reply with English logs/paths is never quarantined', () {
+      const diagReply = '最终回答：排查完成。\n'
+          'HTTP 401 key_revoked on https://api.example.test/v1/chat/completions\n'
+          'ModuleNotFoundError: No module named websockets in F:\\tomoe-ai\\server\\llm_agent.py';
+      final content = ChatContent.fromResponse(
+        {'reply': diagReply, 'source': 'agent'},
+        source: 'agent',
+        previousUser: '帮我排查一下为什么出错了',
+      );
+      expect(content.hasFinal, isTrue);
+      expect(content.display, contains('key_revoked'));
+      expect(content.display, contains('websockets'));
+      expect(isChinesePreferredModelId('baidu/ernie-5.5-flash-preview:free'), isTrue);
     });
   });
 }

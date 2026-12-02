@@ -32,6 +32,7 @@ bool isChinesePreferredModelId(String id) {
       low.contains('jinchanzi') ||
       low.contains('wenshu') ||
       low.contains('xiaobailong') ||
+      low.contains('ernie') ||
       low.contains('ling-') ||
       low.contains('xing4') ||
       low.contains('dots-') ||
@@ -276,7 +277,7 @@ class ChatContent {
       notice = text(value['display_notice']);
       status = '${value['final_status'] ?? status}';
     }
-    if (applyPolicy && answer.isNotEmpty && source != 'runtime') {
+    if (applyPolicy && answer.isNotEmpty && source != 'runtime' && source != 'agent') {
       final outside = outsideLiterals(answer);
       final quoteFrame = RegExp(r'^[^\n]{0,60}(?:引用|引文|原文|quote|excerpt|example)[^\n]{0,20}[:：]\s*(?:\n|["“>])', caseSensitive: false).hasMatch(answer);
       final quoteContext = quotedRequest(previousUser) || quoteFrame;
@@ -322,7 +323,7 @@ class ChatContent {
       }
     }
     var excerpt = (text: '', label: '', kind: '');
-    if (applyPolicy && source != 'runtime') {
+    if (applyPolicy && source != 'runtime' && source != 'agent') {
       if (answer.isNotEmpty) {
         final section = answerExcerpt(answer, previousUser: previousUser, source: source);
         final cleanStructured = value is Map &&

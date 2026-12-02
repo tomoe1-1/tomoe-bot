@@ -1,23 +1,54 @@
 import 'dart:async';
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'api.dart';
 import 'task_presentation.dart';
+import 'theme.dart';
 
 String goalStateLabel(String state) => const {
-      'paused': '已暂停 / 待确认',
+      'paused': '已暂停 · 待确认',
       'running': '执行中',
-      'pausing': '正在暂停，等待在途动作退出',
+      'pausing': '正在暂停',
       'dispatching': '正在派发',
-      'completed': '有证据确认完成',
+      'completed': '已完成',
       'failed': '执行失败',
-      'blocked': '尚未支持',
-      'needs_verification': '等待人工核实（未自动重放）',
+      'blocked': '暂不支持',
+      'needs_verification': '待人工核实',
       'abandoned': '已未完成搁置（非完成）',
-    }[state] ?? '尚无目标';
+    }[state] ?? '暂无目标';
+
+Color _goalAccent(String state, bool hasError) {
+  if (hasError) return Colors.orangeAccent;
+  return switch (state) {
+    'running' || 'dispatching' => const Color(0xFF3DDC97),
+    'completed' => const Color(0xFF4BE3AC),
+    'pausing' => const Color(0xFFF2C14E),
+    'needs_verification' => Colors.orangeAccent,
+    'failed' || 'blocked' => const Color(0xFFFF6B6B),
+    'paused' => kTomoeCyan,
+    'abandoned' => const Color(0xFF94A3B8),
+    _ => Colors.white54,
+  };
+}
+
+IconData _goalIcon(String state, bool hasError) {
+  if (hasError) return Icons.wifi_off_rounded;
+  return switch (state) {
+    'running' || 'dispatching' => Icons.play_arrow_rounded,
+    'completed' => Icons.check_circle_rounded,
+    'pausing' => Icons.hourglass_top_rounded,
+    'needs_verification' => Icons.verified_user_outlined,
+    'failed' || 'blocked' => Icons.error_outline_rounded,
+    'paused' => Icons.pause_circle_outline_rounded,
+    'abandoned' => Icons.layers_clear_outlined,
+    _ => Icons.flag_outlined,
+  };
+}
 
 class GoalPanel extends StatefulWidget {
   final BotApi api;
   final ValueChanged<Map<String, dynamic>?>? onGoalChanged;
+  final ValueChanged<Map<String, Map<String, dynamic>>>? onAllGoalsChanged;
   final bool autoRunMode;
   final ValueChanged<bool>? onAutoRunModeChanged;
   final String activeProfile;
@@ -25,6 +56,7 @@ class GoalPanel extends StatefulWidget {
     super.key,
     required this.api,
     this.onGoalChanged,
+    this.onAllGoalsChanged,
     this.autoRunMode = false,
     this.onAutoRunModeChanged,
     this.activeProfile = 'tomoe1',
@@ -41,6 +73,7 @@ class GoalPanelState extends State<GoalPanel> {
   Map<String, dynamic> device = {};
   bool busy = false, loading = false;
   bool? localAutoRunOverride;
+  bool _showDetails = false;
   Timer? timer;
 
   bool get effectiveAutoRun => localAutoRunOverride ?? widget.autoRunMode;
@@ -75,7 +108,7 @@ class GoalPanelState extends State<GoalPanel> {
     if (old.autoRunMode != widget.autoRunMode) {
       localAutoRunOverride = null;
     }
-    if (old.api != widget.api) load();
+    if (old.api != widget.api || old.activeProfile != widget.activeProfile) load();
   }
 
   @override
@@ -84,26 +117,51 @@ class GoalPanelState extends State<GoalPanel> {
     super.dispose();
   }
 
+  String get _effectiveProfile => widget.activeProfile.trim().isEmpty ? 'tomoe1' : widget.activeProfile.trim();
+
+  void _emitAllGoalsFrom(Map<String, dynamic> data) {
+    final raw = data['goals'];
+    if (raw is Map && widget.onAllGoalsChanged != null) {
+      final parsed = <String, Map<String, dynamic>>{};
+      raw.forEach((k, v) {
+        if (v is Map) parsed['$k'] = Map<String, dynamic>.from(v);
+      });
+      widget.onAllGoalsChanged?.call(parsed);
+    }
+  }
+
   Future<void> load() async {
     if (loading) return;
     loading = true;
     try {
-      final data = await widget.api.control('goals/current');
+      final prof = _effectiveProfile;
+      final endpoint = prof == 'tomoe1'
+          ? 'goals/current'
+          : 'goals/current?profile=${Uri.encodeQueryComponent(prof)}';
+      final data = await widget.api.control(endpoint);
       if (mounted) {
-        final next = data['goal'] is Map ? Map<String, dynamic>.from(data['goal']) : null;
+        Map<String, dynamic>? next;
+        if (data['goals'] is Map && (data['goals'] as Map)[prof] is Map) {
+          next = Map<String, dynamic>.from((data['goals'] as Map)[prof] as Map);
+        } else if (data['goal'] is Map) {
+          next = Map<String, dynamic>.from(data['goal'] as Map);
+        }
         final changed = next?['id'] != goal?['id'] ||
             next?['state'] != goal?['state'] ||
             next?['index'] != goal?['index'] ||
-            next?['run_id'] != goal?['run_id'];
+            next?['run_id'] != goal?['run_id'] ||
+            next?['config'] != goal?['config'];
         setState(() {
           if (next?['id'] != goal?['id'] || next?['run_id'] != goal?['run_id']) {
             reconciliation = null;
             receiptError = '';
+            _showDetails = false;
           }
           goal = next;
           device = Map<String, dynamic>.from(data['device'] as Map? ?? {});
           error = '';
         });
+        _emitAllGoalsFrom(data);
         if (changed) widget.onGoalChanged?.call(next);
       }
     } catch (e) {
@@ -132,8 +190,10 @@ class GoalPanelState extends State<GoalPanel> {
           goal = next;
           reconciliation = null;
           receiptError = '';
+          _showDetails = false;
           error = '';
         });
+        _emitAllGoalsFrom(data);
         widget.onGoalChanged?.call(next);
       }
     } catch (e) {
@@ -166,11 +226,10 @@ class GoalPanelState extends State<GoalPanel> {
     final accepted = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
-        title: const Text('确认未完成搁置当前目标'),
+        title: const Text('搁置当前目标'),
         content: Text(
           '目标：${goal!['name']}\n'
-          '将把此目标标记为「未完成搁置」以解除新目标保存锁定。\n'
-          '注意：搁置绝不代表任务完成，不会推进步骤，也不会派发任何游戏操作。',
+          '搁置后可重新保存新目标，不会标记完成，也不会操作游戏。',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')),
@@ -210,14 +269,11 @@ class GoalPanelState extends State<GoalPanel> {
     final accepted = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
-        title: Text(isNext ? '人工核实并进入下一步' : '人工核实并解锁重试本步'),
+        title: Text(isNext ? '人工核实并进入下一步' : '人工核实并解锁重跑'),
         content: Text(
           isNext
-              ? '当前步骤 ${idx + 1}/${steps.length}：$curLabel（$curTask）\n'
-                  '下一步 ${idx + 2}/${steps.length}：$nextLabel（$nextTask）\n\n'
-                  '请先确认模拟器当前画面已离开战斗/异常弹窗。点击确认仅把目标切到下一步的「待确认」状态，不会自动点击游戏，也不会伪造完成证明。'
-              : '当前步骤 ${idx + 1}/${steps.length}：$curLabel（$curTask）\n\n'
-                  '请先确认模拟器当前画面正常。点击确认仅解锁当前步骤为「待确认」状态，不会自动点击游戏，之后需再点「确认执行 / 续接」。',
+              ? '当前 ${idx + 1}/${steps.length}：$curLabel → 下一步：$nextLabel\n\n确认游戏画面正常后切到下一步「待确认」状态（不会自动点击）。'
+              : '当前 ${idx + 1}/${steps.length}：$curLabel\n\n确认游戏画面正常后解锁为「待确认」状态（不会自动点击）。',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')),
@@ -241,8 +297,10 @@ class GoalPanelState extends State<GoalPanel> {
           goal = next;
           reconciliation = null;
           receiptError = '';
+          _showDetails = false;
           error = '';
         });
+        _emitAllGoalsFrom(data);
         widget.onGoalChanged?.call(next);
       }
     } catch (e) {
@@ -258,18 +316,17 @@ class GoalPanelState extends State<GoalPanel> {
     final useAuto = autoContinueOverride ?? effectiveAutoRun;
     final steps = goal!['steps'] as List? ?? [];
     final idx = (goal!['index'] as num? ?? 0).toInt();
+    final goalProfile = '${goal!['config'] ?? _effectiveProfile}'.trim().isEmpty
+        ? _effectiveProfile
+        : '${goal!['config'] ?? _effectiveProfile}'.trim();
     final accepted = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
-        title: Text(useAuto ? '确认启动「自动跑」队列' : '确认一次有界实机尝试'),
+        title: Text(useAuto ? '确认启动「自动跑」队列（$goalProfile）' : '确认执行当前步骤（$goalProfile）'),
         content: Text(
           useAuto
-              ? '目标：${goal!['name']}\n当前步骤 ${idx + 1}/${steps.length}\n'
-                  '模式：自动跑（亲手点一次确认后按顺序连续跑完队列）。\n'
-                  '遇到报错、超时、受阻或点击「暂停目标」立刻停下；重启或聊天绝不自动触发。'
-              : '目标：${goal!['name']}\n当前步骤 ${idx + 1}/${steps.length}\n'
-                  '模式：人工确认（仅执行当前 1 步，完成后暂停等待下次确认）。\n'
-                  '将调用现有模型执行器操作 tomoe1。暂停不等于撤销已派发动作；未知回执不会自动重试。',
+              ? '目标：${goal!['name']}（${idx + 1}/${steps.length}）\n按顺序自动跑完队列，遇错、受阻或点暂停即停。'
+              : '目标：${goal!['name']}（${idx + 1}/${steps.length}）\n仅执行当前 1 步，完成后暂停等待下次确认。',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('保持暂停')),
@@ -294,8 +351,10 @@ class GoalPanelState extends State<GoalPanel> {
           goal = next;
           reconciliation = null;
           receiptError = '';
+          _showDetails = false;
           error = '';
         });
+        _emitAllGoalsFrom(data);
         widget.onGoalChanged?.call(next);
       }
     } catch (e) {
@@ -316,13 +375,256 @@ class GoalPanelState extends State<GoalPanel> {
       // No body means GET. This endpoint never confirms execution or mutates goals.
       final data = await widget.api.control('goals/$id/reconcile');
       if (mounted && goal?['id'] == id && goal?['run_id'] == runId) {
-        setState(() => reconciliation = Map<String, dynamic>.from(data));
+        setState(() {
+          reconciliation = Map<String, dynamic>.from(data);
+          _showDetails = true;
+        });
       }
     } catch (e) {
       if (mounted) setState(() => receiptError = '只读对账失败；未重试、未执行：$e');
     } finally {
       if (mounted) setState(() => reconciling = false);
     }
+  }
+
+  Widget _pill(
+    String text,
+    Color fg, {
+    Color? bg,
+    Color? border,
+    IconData? icon,
+    bool dot = false,
+    VoidCallback? onTap,
+  }) {
+    final child = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: bg ?? fg.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: border ?? fg.withValues(alpha: 0.34)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (dot) ...[
+            Container(
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(color: fg, shape: BoxShape.circle),
+            ),
+            const SizedBox(width: 5),
+          ] else if (icon != null) ...[
+            Icon(icon, size: 12, color: fg),
+            const SizedBox(width: 4),
+          ],
+          Flexible(
+            child: Text(
+              text,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 11, color: fg, fontWeight: FontWeight.w500, height: 1.2),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (onTap == null) return child;
+    return InkWell(
+      borderRadius: BorderRadius.circular(999),
+      onTap: onTap,
+      child: child,
+    );
+  }
+
+  Widget _buildModeSwitch() {
+    Widget seg(String label, bool active, Color activeFg, Color activeBg, Color activeBorder, VoidCallback? onTap) {
+      return InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          curve: Curves.easeOut,
+          height: 26,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: active ? activeBg : Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: active ? activeBorder : Colors.transparent),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+              color: active ? activeFg : Colors.white54,
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: const Color(0x7A070A0F),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: kTomoeLine),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          seg(
+            '人工确认',
+            !effectiveAutoRun,
+            kTomoeCyanSoft,
+            const Color(0x2B5EC8E8),
+            const Color(0x665EC8E8),
+            busy ? null : () => toggleAutoRun(false),
+          ),
+          const SizedBox(width: 2),
+          seg(
+            '自动跑',
+            effectiveAutoRun,
+            const Color(0xFF56E8A8),
+            const Color(0x2B3DDC97),
+            const Color(0x663DDC97),
+            busy ? null : () => toggleAutoRun(true),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPrimaryAction(String state) {
+    final isActiveRun = ['running', 'pausing', 'dispatching'].contains(state);
+    if (isActiveRun) {
+      return SizedBox(
+        height: 30,
+        child: FilledButton.tonalIcon(
+          style: FilledButton.styleFrom(
+            backgroundColor: const Color(0x2EFFA726),
+            foregroundColor: Colors.orangeAccent,
+            side: const BorderSide(color: Color(0x55FFA726)),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+            minimumSize: const Size(0, 30),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          onPressed: busy || error.isNotEmpty ? null : pause,
+          icon: const Icon(Icons.pause_rounded, size: 15),
+          label: const Text('暂停目标', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+        ),
+      );
+    }
+
+    final enabled = !busy && error.isEmpty && state == 'paused';
+    final tooltipMsg = state == 'paused'
+        ? (effectiveAutoRun ? '二次确认后按顺序自动跑完队列' : '二次确认后执行当前 1 步')
+        : (state == 'needs_verification' || state == 'failed' || state == 'blocked')
+            ? '需先核实解锁本步或搁置后再启动'
+            : '请先在下方选择任务并保存目标';
+
+    return Tooltip(
+      message: tooltipMsg,
+      child: SizedBox(
+        height: 30,
+        child: FilledButton.icon(
+          style: FilledButton.styleFrom(
+            backgroundColor: effectiveAutoRun
+                ? const Color(0xFF3DDC97)
+                : kTomoeCyan.withValues(alpha: 0.92),
+            foregroundColor: const Color(0xFF061015),
+            disabledBackgroundColor: Colors.white.withValues(alpha: 0.06),
+            disabledForegroundColor: Colors.white38,
+            side: enabled ? BorderSide.none : BorderSide(color: Colors.white.withValues(alpha: 0.08)),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+            minimumSize: const Size(0, 30),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          onPressed: enabled ? () => resume() : null,
+          icon: const Icon(Icons.play_arrow_rounded, size: 16),
+          label: Text(
+            effectiveAutoRun ? '确认启动自动跑' : '确认执行 / 续接',
+            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildNoticeBar({
+    required Color color,
+    required IconData icon,
+    required String text,
+    List<Widget> actions = const [],
+  }) {
+    return Container(
+      margin: const EdgeInsets.only(top: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.09),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: color.withValues(alpha: 0.28)),
+      ),
+      child: LayoutBuilder(
+        builder: (_, constraints) {
+          final textRow = Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 15, color: color),
+              const SizedBox(width: 7),
+              Flexible(
+                child: Text(
+                  text,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11.5, color: color, height: 1.35),
+                ),
+              ),
+            ],
+          );
+          if (actions.isEmpty) return textRow;
+          final actionsWrap = Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: actions,
+          );
+          if (constraints.maxWidth >= 620) {
+            return Row(
+              children: [
+                Expanded(child: textRow),
+                const SizedBox(width: 10),
+                actionsWrap,
+              ],
+            );
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              textRow,
+              const SizedBox(height: 6),
+              Align(alignment: Alignment.centerRight, child: actionsWrap),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  bool _isRedundantReason(String reason, String state) {
+    final trimmed = reason.trim();
+    if (trimmed.isEmpty) return true;
+    final stateLbl = goalStateLabel(state);
+    if (trimmed == stateLbl) return true;
+    if (state == 'abandoned' && trimmed.contains('未完成搁置')) return true;
+    if (state == 'completed' && trimmed == '已完成') return true;
+    if (state == 'paused' && (trimmed == '目标已保存' || trimmed.startsWith('目标已保存'))) return true;
+    if (state == 'needs_verification' && (trimmed == '待核验' || trimmed == '待人工核实')) return true;
+    if (state == 'pausing' && trimmed == '等待在途动作退出') return true;
+    return false;
   }
 
   @override
@@ -334,7 +636,7 @@ class GoalPanelState extends State<GoalPanel> {
     final verification = rawVerification is Map ? rawVerification : null;
     final evidenceState = '${verification?['state'] ?? ''}';
     final evidenceLabel = const {
-      'completed': '完成回执一致',
+      'completed': '回执一致',
       'failed': '失败',
       'unknown': '未知',
       'needs_verification': '待验证',
@@ -366,249 +668,694 @@ class GoalPanelState extends State<GoalPanel> {
     final actionsNum = lastStats?['actions'];
     final healCounts = g?['self_heal_counts'] is Map ? Map<String, dynamic>.from(g!['self_heal_counts'] as Map) : const <String, dynamic>{};
     final totalHeals = healCounts.values.fold<int>(0, (sum, v) => sum + (v is num ? v.toInt() : 0));
-    Widget proofPill(String text, Color fg, Color bg, Color border) => Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-          decoration: BoxDecoration(
-            color: bg,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: border),
-          ),
-          child: Text(text, style: TextStyle(fontSize: 11, color: fg)),
-        );
-    String stepText(Object? raw) {
+
+    final accent = _goalAccent(state, error.isNotEmpty);
+    final devStateRaw = '${device['state'] ?? ''}';
+    final devOwners = (device['owners'] as List? ?? []).length;
+    final devColor = switch (devStateRaw) {
+      'free' => const Color(0xFF7DD3C0),
+      'occupied' => Colors.orangeAccent,
+      _ => Colors.white54,
+    };
+    final devText = device.isEmpty
+        ? _effectiveProfile
+        : '$_effectiveProfile · ${deviceStateLabel(devStateRaw)}${devOwners > 0 ? ' ($devOwners)' : ''}';
+    final devTooltip = '${device['reason'] ?? ''}'.trim().isNotEmpty
+        ? '${device['reason']}（占用进程 $devOwners）'
+        : '目标窗口：$_effectiveProfile';
+
+    final curTaskId = curIndex < steps.length ? '${steps[curIndex]}' : '';
+    final curTaskCn = taskLabels[curTaskId]?['name'] ?? '';
+    final curPrimaryTitle = curTaskCn.isNotEmpty ? curTaskCn : (curTaskId.isNotEmpty ? curTaskId : '${g?['name'] ?? '—'}');
+    final curSubId = curTaskCn.isNotEmpty && curTaskId.isNotEmpty && curTaskCn != curTaskId ? curTaskId : '';
+    final goalNameRaw = '${g?['name'] ?? ''}'.trim();
+    final isTechnicalSlug = goalNameRaw.contains('-') && (curTaskId.isNotEmpty && goalNameRaw.contains(curTaskId));
+    final showGoalNameTag = goalNameRaw.isNotEmpty &&
+        goalNameRaw != curPrimaryTitle &&
+        goalNameRaw != curTaskId &&
+        !isTechnicalSlug;
+    final gReason = '${g?['reason'] ?? ''}'.trim();
+    final hasExtraReason = !_isRedundantReason(gReason, state);
+    final hasDetails = verification != null ||
+        cleanup != null ||
+        (certificate != null && '${certificate['claim'] ?? ''}'.isNotEmpty) ||
+        reconciliation != null ||
+        hasExtraReason ||
+        isTechnicalSlug;
+    final detailsVisible = _showDetails && hasDetails;
+
+    final evidenceColor = switch (evidenceState) {
+      'completed' => const Color(0xFF3DDC97),
+      'failed' => const Color(0xFFFF6B6B),
+      'needs_verification' => const Color(0xFFF2C14E),
+      _ => Colors.white60,
+    };
+
+    String shortStepLabel(Object? raw) {
       final id = '$raw';
       final cn = taskLabels[id]?['name'];
-      return cn != null && cn.isNotEmpty ? '$cn($id)' : id;
+      return cn != null && cn.isNotEmpty ? cn : id;
     }
 
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Text(
-                  error.isNotEmpty ? '任务目标 · 连接/回执待核实' : '任务目标 · ${goalStateLabel(state)}',
-                  style: const TextStyle(fontWeight: FontWeight.w600),
-                ),
-                ChoiceChip(
-                  label: const Text('人工确认', style: TextStyle(fontSize: 11)),
-                  visualDensity: VisualDensity.compact,
-                  selected: !effectiveAutoRun,
-                  onSelected: busy ? null : (_) => toggleAutoRun(false),
-                ),
-                ChoiceChip(
-                  label: const Text('自动跑', style: TextStyle(fontSize: 11)),
-                  visualDensity: VisualDensity.compact,
-                  selected: effectiveAutoRun,
-                  selectedColor: const Color(0x443DDC97),
-                  onSelected: busy ? null : (_) => toggleAutoRun(true),
-                ),
-                if (runningAuto)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: const Color(0x283DDC97),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: const Color(0x663DDC97)),
-                    ),
-                    child: const Text('自动连续推进中 · 遇错/点暂停即停', style: TextStyle(fontSize: 10, color: Color(0xFF3DDC97))),
-                  ),
-                IconButton(tooltip: '刷新目标回执', onPressed: load, icon: const Icon(Icons.refresh, size: 18)),
-                if (canResolve)
-                  FilledButton.tonal(
-                    onPressed: busy || error.isNotEmpty ? null : () => resolve('retry_step'),
-                    child: const Text('已核实·重跑本步'),
-                  ),
-                if (canNextStep)
-                  FilledButton.tonal(
-                    onPressed: busy || error.isNotEmpty ? null : () => resolve('next_step'),
-                    child: Text('已核实·进入下一步(${curIndex + 2}/${steps.length})'),
-                  ),
-                if (canAbandon)
-                  OutlinedButton(
-                    onPressed: busy || error.isNotEmpty ? null : abandon,
-                    child: const Text('未完成搁置'),
-                  ),
-                if (['running', 'pausing', 'dispatching'].contains(state))
-                  FilledButton.tonal(onPressed: busy || error.isNotEmpty ? null : pause, child: const Text('暂停目标'))
-                else
-                  Tooltip(
-                    message: state == 'paused'
-                        ? (effectiveAutoRun ? '点击后二次确认，按顺序自动连续跑完队列' : '点击后二次确认，执行当前 1 步')
-                        : (state == 'needs_verification' || state == 'failed' || state == 'blocked')
-                            ? '当前目标待核实，按钮暂时锁定：请先点「已核实·重跑本步」解锁本步，或点「未完成搁置」后重选任务'
-                            : '请先在下方选择任务并点「保存所选目标」或「载入全部已支持任务」',
-                    child: FilledButton(
-                      onPressed: busy || error.isNotEmpty || state != 'paused' ? null : () => resume(),
-                      child: Text(effectiveAutoRun ? '确认启动自动跑' : '确认执行 / 续接'),
-                    ),
-                  ),
-              ],
+    final hasProofPills = (g?['run_id'] != null &&
+            (reasonCn.isNotEmpty ||
+                courtyardVerified ||
+                totalHeals > 0 ||
+                lastStats?['ka_invite_verified'] == true ||
+                lastStats?['ku_placed_verified'] == true)) ||
+        (verification != null && !detailsVisible);
+    final hasProofRow = hasProofPills || (hasDetails && detailsVisible);
+
+    final headerLeft = Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Container(
+          width: 26,
+          height: 26,
+          decoration: BoxDecoration(
+            color: accent.withValues(alpha: 0.15),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: accent.withValues(alpha: 0.38)),
+          ),
+          child: Icon(_goalIcon(state, error.isNotEmpty), size: 15, color: accent),
+        ),
+        const Text(
+          '任务目标',
+          style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: kTomoeText),
+        ),
+        _pill(
+          error.isNotEmpty ? '连接/回执待核实' : goalStateLabel(state),
+          accent,
+          dot: true,
+        ),
+        Tooltip(
+          message: devTooltip,
+          child: _pill(
+            devText,
+            devColor,
+            bg: Colors.white.withValues(alpha: 0.05),
+            border: Colors.white.withValues(alpha: 0.12),
+            dot: device.isNotEmpty,
+          ),
+        ),
+        if (runningAuto)
+          _pill(
+            '自动连跑中',
+            const Color(0xFF3DDC97),
+            icon: Icons.bolt_rounded,
+          ),
+      ],
+    );
+
+    final headerRight = Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        _buildModeSwitch(),
+        Tooltip(
+          message: '刷新目标回执',
+          child: InkWell(
+            borderRadius: BorderRadius.circular(9),
+            onTap: load,
+            child: Container(
+              width: 30,
+              height: 30,
+              decoration: BoxDecoration(
+                color: const Color(0x66080B10),
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(color: kTomoeLine),
+              ),
+              child: const Icon(Icons.refresh_rounded, size: 15, color: Colors.white70),
             ),
-            if (stepResults.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text(
-                  '本轮已执行 ${stepResults.length} 步',
-                  style: const TextStyle(fontSize: 11, color: Color(0xFF91E6DF)),
-                ),
+          ),
+        ),
+        if (canAbandon && !canResolve)
+          SizedBox(
+            height: 30,
+            child: OutlinedButton(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Colors.white70,
+                side: const BorderSide(color: kTomoeLine),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+                minimumSize: const Size(0, 30),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
-            if (device.isNotEmpty)
-              Text(
-                '设备 ${deviceStateLabel('${device['state'] ?? ''}')} · ${device['reason'] ?? ''} · 占用进程 ${(device['owners'] as List? ?? []).length}',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 11, color: Colors.white54),
-              ),
-            if (g != null)
-              Text(
-                '${g['name']}\n'
-                '步骤 ${curIndex + 1}/${steps.length} · 当前：${curIndex < steps.length ? stepText(steps[curIndex]) : '—'}'
-                '${steps.length > 1 ? ' · 后续：${steps.skip(curIndex + 1).take(4).map(stepText).join(' → ')}${steps.length - curIndex - 1 > 4 ? ' 等' : ''}' : ''}\n'
-                '${g['reason'] ?? ''}',
-                maxLines: 5,
-                overflow: TextOverflow.ellipsis,
-              ),
-            if (state == 'completed')
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text(
-                  '已完成并双帧确认返回游戏庭院（page_main）${reasonCn.isNotEmpty ? ' · $reasonCn' : ''}。',
-                  style: const TextStyle(fontSize: 11.5, color: Color(0xFF3DDC97), fontWeight: FontWeight.w500),
-                ),
-              ),
-            if (state == 'needs_verification')
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text(
-                  isBadReason && reasonCn.isNotEmpty
-                      ? '提示：本次运行未通过终态验收（$reasonCn），系统已自动拦截并锁定「确认启动」按钮。请查看模拟器画面后先点「已核实·重跑本步」解锁，或点「未完成搁置」清空旧目标。'
-                      : (lastStatus == 'finished' && courtyardVerified && reasonCn.isNotEmpty)
-                          ? '提示：本次实机已正常结束（$reasonCn）并确认返回庭院；因按安全策略待核实，「确认启动」按钮暂灰显。请先点「已核实·重跑本步」/「已核实·进入下一步」解锁，或点「未完成搁置」后再保存新目标。'
-                          : '提示：当前目标处于「等待人工核实」，「确认启动」按钮暂灰显。请看一眼模拟器画面，先点「已核实·重跑本步」解锁后再启动，或点「未完成搁置」清空旧目标后重选任务。',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: isBadReason ? Colors.orangeAccent : const Color(0xFF91E6DF),
-                  ),
-                ),
-              ),
-            if (g?['run_id'] != null)
-              Wrap(
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 8,
-                children: [
-                  SelectableText(
-                    '回执 ${g!['run_id']} · ${lastStatus.isNotEmpty ? runStatusLabel(lastStatus) : '等待回执'}',
-                  ),
-                  TextButton.icon(
-                    onPressed: reconciling || busy ? null : reconcile,
-                    icon: const Icon(Icons.fact_check_outlined, size: 16),
-                    label: const Text('只读回执对账'),
-                  ),
-                ],
-              ),
-            if (g?['run_id'] != null &&
-                (reasonCn.isNotEmpty ||
-                    courtyardVerified ||
-                    totalHeals > 0 ||
-                    lastStats?['ka_invite_verified'] == true ||
-                    lastStats?['ku_placed_verified'] == true))
-              Padding(
-                padding: const EdgeInsets.only(top: 4, bottom: 4),
-                child: Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    if (reasonCn.isNotEmpty)
-                      proofPill(
-                        '终态结果：$reasonCn${actionsNum is num ? ' · 动作 ${actionsNum.toInt()} 次' : ''}',
-                        taskCompleted
-                            ? const Color(0xFF3DDC97)
-                            : isBadReason
-                                ? Colors.orangeAccent
-                                : const Color(0xFF91E6DF),
-                        taskCompleted
-                            ? const Color(0x283DDC97)
-                            : isBadReason
-                                ? const Color(0x26FFA726)
-                                : const Color(0x225EC8E8),
-                        taskCompleted
-                            ? const Color(0x663DDC97)
-                            : isBadReason
-                                ? const Color(0x66FFA726)
-                                : const Color(0x555EC8E8),
-                      ),
-                    if (courtyardVerified)
-                      proofPill(
-                        '已安全回庭院 (page_main)',
-                        const Color(0xFF3DDC97),
-                        const Color(0x243DDC97),
-                        const Color(0x663DDC97),
-                      ),
-                    if (lastStats?['ka_invite_verified'] == true)
-                      proofPill(
-                        '结界邀请状态已复核',
-                        const Color(0xFF3DDC97),
-                        const Color(0x243DDC97),
-                        const Color(0x663DDC97),
-                      ),
-                    if (lastStats?['ku_placed_verified'] == true)
-                      proofPill(
-                        '寄养落地已复核',
-                        const Color(0xFF3DDC97),
-                        const Color(0x243DDC97),
-                        const Color(0x663DDC97),
-                      ),
-                    if (totalHeals > 0)
-                      proofPill(
-                        '已触发遇卡自愈 $totalHeals 次',
-                        const Color(0xFF91E6DF),
-                        const Color(0x225EC8E8),
-                        const Color(0x555EC8E8),
-                      ),
+              onPressed: busy || error.isNotEmpty ? null : abandon,
+              child: const Text('未完成搁置', style: TextStyle(fontSize: 11.5)),
+            ),
+          ),
+        _buildPrimaryAction(state),
+      ],
+    );
+
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 2),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x36000000),
+            blurRadius: 18,
+            offset: Offset(0, 6),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(16),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+          child: Material(
+            type: MaterialType.transparency,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Color.alphaBlend(accent.withValues(alpha: 0.05), const Color(0xDF121620)),
+                    const Color(0xD90D1017),
                   ],
                 ),
-              ),
-            if (verification != null)
-              Text(
-                '${verification['historical'] == true ? '历史资料 · ' : ''}证据 ${verification['task'] ?? ''} · ${verification['run_id'] ?? ''}：$evidenceLabel${verification['partial'] == true ? ' · 仅见局部动作' : ''}\n${verification['reason'] ?? ''}',
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 12, color: Colors.amber),
-              ),
-            if (cleanup != null)
-              Text(
-                '自动回庭院核验：${cleanup['verified'] == true ? '已核验' : '未核验'}${cleanup['last_frame'] != null ? '（${cleanup['last_frame']}）' : ''} · ${cleanup['reason'] ?? ''}',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 11,
-                  color: cleanup['verified'] == true ? const Color(0xFF3DDC97) : Colors.white60,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: (['running', 'dispatching', 'needs_verification', 'failed', 'blocked'].contains(state) ||
+                          error.isNotEmpty)
+                      ? accent.withValues(alpha: 0.42)
+                      : kTomoeLine,
                 ),
               ),
-            if (certificate != null && '${certificate['claim'] ?? ''}'.isNotEmpty)
-              Text(
-                '回执凭证：${certificate['issued'] == true ? '已签发' : '未签发'} · ${certificate['claim']}',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 11, color: Colors.white60),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  LayoutBuilder(
+                    builder: (_, constraints) {
+                      if (constraints.maxWidth >= 740) {
+                        return Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Expanded(child: headerLeft),
+                            const SizedBox(width: 12),
+                            headerRight,
+                          ],
+                        );
+                      }
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          headerLeft,
+                          const SizedBox(height: 8),
+                          Align(alignment: Alignment.centerRight, child: headerRight),
+                        ],
+                      );
+                    },
+                  ),
+                  if (g == null)
+                    Container(
+                      margin: const EdgeInsets.only(top: 10),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                      decoration: BoxDecoration(
+                        color: const Color(0x55080B10),
+                        borderRadius: BorderRadius.circular(11),
+                        border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
+                      ),
+                      child: const Row(
+                        children: [
+                          Icon(Icons.playlist_add_rounded, size: 16, color: Colors.white38),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '暂无目标，在下方勾选任务并保存后即可确认执行',
+                              style: TextStyle(fontSize: 12, color: Colors.white54),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else ...[
+                    Container(
+                      margin: const EdgeInsets.only(top: 10),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: const Color(0x66080B10),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: Colors.white.withValues(alpha: 0.07)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          LayoutBuilder(
+                            builder: (_, constraints) {
+                              final stepBadge = Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: accent.withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(color: accent.withValues(alpha: 0.32)),
+                                ),
+                                child: Text(
+                                  '${steps.isEmpty ? 0 : (curIndex + 1).clamp(1, steps.length)}/${steps.length}',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: accent,
+                                    fontFeatures: const [FontFeature.tabularFigures()],
+                                  ),
+                                ),
+                              );
+
+                              final taskInfo = Wrap(
+                                spacing: 7,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  stepBadge,
+                                  Text(
+                                    curPrimaryTitle,
+                                    style: const TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w600,
+                                      color: kTomoeText,
+                                    ),
+                                  ),
+                                  if (curSubId.isNotEmpty)
+                                    Text(
+                                      curSubId,
+                                      style: const TextStyle(fontSize: 11.5, color: Colors.white38),
+                                    ),
+                                  if (showGoalNameTag)
+                                    Text(
+                                      '· $goalNameRaw',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 11.5, color: Colors.white38),
+                                    ),
+                                  if (stepResults.length > 1)
+                                    _pill(
+                                      '已跑 ${stepResults.length} 步',
+                                      const Color(0xFF91E6DF),
+                                      bg: const Color(0x1691E6DF),
+                                      border: const Color(0x3891E6DF),
+                                    ),
+                                ],
+                              );
+
+                              Widget detailsToggle() => InkWell(
+                                    borderRadius: BorderRadius.circular(8),
+                                    onTap: () => setState(() => _showDetails = !_showDetails),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            detailsVisible ? '收起' : '详情',
+                                            style: const TextStyle(fontSize: 11, color: Colors.white54),
+                                          ),
+                                          Icon(
+                                            detailsVisible ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                                            size: 15,
+                                            color: Colors.white54,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  );
+
+                              final showInlineDetailsToggle = hasDetails && !hasProofRow;
+                              final hasRightControls = g['run_id'] != null || showInlineDetailsToggle;
+                              final receiptControls = !hasRightControls
+                                  ? null
+                                  : Wrap(
+                                      spacing: 8,
+                                      runSpacing: 4,
+                                      crossAxisAlignment: WrapCrossAlignment.center,
+                                      children: [
+                                        if (g['run_id'] != null) ...[
+                                          SelectableText(
+                                            '#${g['run_id']} · ${lastStatus.isNotEmpty ? runStatusLabel(lastStatus) : '等待回执'}',
+                                            style: const TextStyle(
+                                              fontSize: 11.5,
+                                              color: Colors.white54,
+                                              fontFeatures: [FontFeature.tabularFigures()],
+                                            ),
+                                          ),
+                                          InkWell(
+                                            borderRadius: BorderRadius.circular(8),
+                                            onTap: reconciling || busy ? null : reconcile,
+                                            child: Container(
+                                              height: 26,
+                                              padding: const EdgeInsets.symmetric(horizontal: 9),
+                                              decoration: BoxDecoration(
+                                                color: const Color(0x165EC8E8),
+                                                borderRadius: BorderRadius.circular(8),
+                                                border: Border.all(color: const Color(0x405EC8E8)),
+                                              ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  if (reconciling)
+                                                    const SizedBox(
+                                                      width: 11,
+                                                      height: 11,
+                                                      child: CircularProgressIndicator(strokeWidth: 1.6, color: kTomoeCyanSoft),
+                                                    )
+                                                  else
+                                                    const Icon(Icons.fact_check_outlined, size: 13.5, color: kTomoeCyanSoft),
+                                                  const SizedBox(width: 5),
+                                                  const Text(
+                                                    '只读回执对账',
+                                                    style: TextStyle(fontSize: 11, color: kTomoeCyanSoft, fontWeight: FontWeight.w500),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                        if (showInlineDetailsToggle) detailsToggle(),
+                                      ],
+                                    );
+
+                              if (receiptControls == null) return taskInfo;
+                              if (constraints.maxWidth >= 600) {
+                                return Row(
+                                  crossAxisAlignment: CrossAxisAlignment.center,
+                                  children: [
+                                    Expanded(child: taskInfo),
+                                    const SizedBox(width: 12),
+                                    receiptControls,
+                                  ],
+                                );
+                              }
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  taskInfo,
+                                  const SizedBox(height: 6),
+                                  Align(alignment: Alignment.centerRight, child: receiptControls),
+                                ],
+                              );
+                            },
+                          ),
+                          if (steps.length > 1) ...[
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                SizedBox(
+                                  width: 88,
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(99),
+                                    child: LinearProgressIndicator(
+                                      value: ((curIndex +
+                                                  (state == 'completed'
+                                                      ? 1.0
+                                                      : (['running', 'dispatching'].contains(state) ? 0.35 : 0.18))) /
+                                              steps.length)
+                                          .clamp(0.08, 1.0),
+                                      minHeight: 4,
+                                      backgroundColor: Colors.white.withValues(alpha: 0.08),
+                                      valueColor: AlwaysStoppedAnimation<Color>(accent),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    curIndex + 1 < steps.length
+                                        ? '后续：${steps.skip(curIndex + 1).take(4).map(shortStepLabel).join(' → ')}${steps.length - curIndex - 1 > 4 ? ' 等' : ''}'
+                                        : '当前为队列最后一步',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 11, color: Colors.white54),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                          if (hasProofRow) ...[
+                            const SizedBox(height: 8),
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                Expanded(
+                                  child: Wrap(
+                                    spacing: 6,
+                                    runSpacing: 6,
+                                    children: [
+                                      if (g['run_id'] != null && reasonCn.isNotEmpty)
+                                        _pill(
+                                          '终态结果：$reasonCn${actionsNum is num ? ' · 动作 ${actionsNum.toInt()} 次' : ''}',
+                                          taskCompleted
+                                              ? const Color(0xFF3DDC97)
+                                              : isBadReason
+                                                  ? Colors.orangeAccent
+                                                  : const Color(0xFF91E6DF),
+                                          icon: taskCompleted
+                                              ? Icons.check_rounded
+                                              : isBadReason
+                                                  ? Icons.warning_amber_rounded
+                                                  : Icons.timeline_rounded,
+                                        ),
+                                      if (g['run_id'] != null && courtyardVerified)
+                                        _pill(
+                                          '已安全回庭院 (page_main)',
+                                          const Color(0xFF3DDC97),
+                                          icon: Icons.home_outlined,
+                                        ),
+                                      if (g['run_id'] != null && lastStats?['ka_invite_verified'] == true)
+                                        _pill(
+                                          '结界邀请状态已复核',
+                                          const Color(0xFF3DDC97),
+                                          icon: Icons.verified_outlined,
+                                        ),
+                                      if (g['run_id'] != null && lastStats?['ku_placed_verified'] == true)
+                                        _pill(
+                                          '寄养落地已复核',
+                                          const Color(0xFF3DDC97),
+                                          icon: Icons.verified_outlined,
+                                        ),
+                                      if (g['run_id'] != null && totalHeals > 0)
+                                        _pill(
+                                          '遇卡自愈 $totalHeals 次',
+                                          const Color(0xFF91E6DF),
+                                          icon: Icons.healing_outlined,
+                                        ),
+                                      if (verification != null && !detailsVisible)
+                                        _pill(
+                                          '证据：$evidenceLabel${verification['partial'] == true ? ' · 局部动作' : ''}',
+                                          evidenceColor,
+                                          dot: true,
+                                          onTap: () => setState(() => _showDetails = true),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                if (hasDetails) ...[
+                                  const SizedBox(width: 8),
+                                  InkWell(
+                                    borderRadius: BorderRadius.circular(8),
+                                    onTap: () => setState(() => _showDetails = !_showDetails),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            detailsVisible ? '收起' : '详情',
+                                            style: const TextStyle(fontSize: 11, color: Colors.white54),
+                                          ),
+                                          Icon(
+                                            detailsVisible ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                                            size: 15,
+                                            color: Colors.white54,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                  if (canResolve)
+                    Builder(
+                      builder: (_) {
+                        final noticeColor = isBadReason || state == 'failed' || state == 'blocked'
+                            ? Colors.orangeAccent
+                            : kTomoeCyanSoft;
+                        final resolveBtnStyle = FilledButton.styleFrom(
+                          backgroundColor: noticeColor.withValues(alpha: 0.16),
+                          foregroundColor: noticeColor,
+                          side: BorderSide(color: noticeColor.withValues(alpha: 0.42)),
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          minimumSize: const Size(0, 28),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        );
+                        return _buildNoticeBar(
+                          color: noticeColor,
+                          icon: isBadReason || state == 'failed' || state == 'blocked'
+                              ? Icons.warning_amber_rounded
+                              : Icons.visibility_outlined,
+                          text: state == 'needs_verification'
+                              ? (isBadReason && reasonCn.isNotEmpty
+                                  ? '未通过终态验收，请核实模拟器画面后重跑或搁置'
+                                  : '待人工核实画面，确认正常后可解锁继续')
+                              : (state == 'failed' ? '执行失败，请核实画面后重跑或搁置' : '当前步骤受阻，请核实后处理'),
+                          actions: [
+                            SizedBox(
+                              height: 28,
+                              child: FilledButton.tonal(
+                                style: resolveBtnStyle,
+                                onPressed: busy || error.isNotEmpty ? null : () => resolve('retry_step'),
+                                child: const Text('已核实·重跑本步', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w500)),
+                              ),
+                            ),
+                            if (canNextStep)
+                              SizedBox(
+                                height: 28,
+                                child: FilledButton.tonal(
+                                  style: resolveBtnStyle,
+                                  onPressed: busy || error.isNotEmpty ? null : () => resolve('next_step'),
+                                  child: Text(
+                                    '已核实·进入下一步(${curIndex + 2}/${steps.length})',
+                                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w500),
+                                  ),
+                                ),
+                              ),
+                            if (canAbandon)
+                              SizedBox(
+                                height: 28,
+                                child: OutlinedButton(
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: Colors.white70,
+                                    side: const BorderSide(color: kTomoeLine),
+                                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                    minimumSize: const Size(0, 28),
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  onPressed: busy || error.isNotEmpty ? null : abandon,
+                                  child: const Text('未完成搁置', style: TextStyle(fontSize: 11.5)),
+                                ),
+                              ),
+                          ],
+                        );
+                      },
+                    ),
+                  if (detailsVisible)
+                    Container(
+                      margin: const EdgeInsets.only(top: 8),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                      decoration: BoxDecoration(
+                        color: const Color(0x5206080C),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (isTechnicalSlug)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 4),
+                              child: Text(
+                                '目标标识：$goalNameRaw',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 11, color: Colors.white54),
+                              ),
+                            ),
+                          if (verification != null) ...[
+                            Text(
+                              '${verification['historical'] == true ? '历史资料 · ' : ''}证据 ${verification['task'] ?? ''} · ${verification['run_id'] ?? ''}：$evidenceLabel${verification['partial'] == true ? ' · 仅见局部动作' : ''}',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 11.5, color: evidenceColor, fontWeight: FontWeight.w500),
+                            ),
+                            if ('${verification['reason'] ?? ''}'.trim().isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 2),
+                                child: Text(
+                                  '${verification['reason']}',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 11, color: Colors.white60, height: 1.35),
+                                ),
+                              ),
+                          ],
+                          if (cleanup != null)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Text(
+                                '自动回庭院核验：${cleanup['verified'] == true ? '已核验' : '未核验'}${cleanup['last_frame'] != null ? '（${cleanup['last_frame']}）' : ''}${'${cleanup['reason'] ?? ''}'.trim().isNotEmpty ? ' · ${cleanup['reason']}' : ''}',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: cleanup['verified'] == true ? const Color(0xFF3DDC97) : Colors.white60,
+                                ),
+                              ),
+                            ),
+                          if (certificate != null && '${certificate['claim'] ?? ''}'.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Text(
+                                '回执凭证：${certificate['issued'] == true ? '已签发' : '未签发'} · ${certificate['claim']}',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 11, color: Colors.white60),
+                              ),
+                            ),
+                          if (hasExtraReason)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Text(
+                                '备注：$gReason',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 11, color: Colors.white54),
+                              ),
+                            ),
+                          if (reconciliation != null)
+                            const Padding(
+                              padding: EdgeInsets.only(top: 4),
+                              child: Text(
+                                '只读对账 · 目标状态未改变 · 未执行或重放',
+                                style: TextStyle(fontSize: 10.5, color: Colors.white38),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  if (receiptError.isNotEmpty)
+                    _buildNoticeBar(
+                      color: Colors.orangeAccent,
+                      icon: Icons.error_outline_rounded,
+                      text: receiptError,
+                    ),
+                  if (error.isNotEmpty)
+                    _buildNoticeBar(
+                      color: Colors.orangeAccent,
+                      icon: Icons.wifi_off_rounded,
+                      text: error,
+                    ),
+                ],
               ),
-            if (reconciliation != null)
-              const Text('只读对账 · 目标状态未改变 · 没有执行或重放', style: TextStyle(fontSize: 11, color: Colors.white54)),
-            if (receiptError.isNotEmpty)
-              Text(receiptError, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.orangeAccent)),
-            if (g == null)
-              const Text('先选任务并保存目标，或从流程页载入步骤；保存不会执行。任意目标自主拆解尚未支持。'),
-            if (error.isNotEmpty)
-              Text(error, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.orangeAccent)),
-            const Text('复用现有 model 执行器 · tomoe1 · 默认暂停 · 仅有完成证据才推进下一步', style: TextStyle(fontSize: 11, color: Colors.white54)),
-          ],
+            ),
+          ),
         ),
       ),
     );

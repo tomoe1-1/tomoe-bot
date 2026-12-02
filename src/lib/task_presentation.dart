@@ -122,6 +122,7 @@ String terminalReasonLabel(String? reason) {
     'ticket_insufficient': '挑战券/门票不足',
     'ticket_exhausted': '挑战券/门票不足',
     'target_checked_returned': '目标页已巡检并回庭院',
+    'progress': '局部进展',
     'time_budget_courtyard_return': '达到时间预算已安全回庭院',
     'courtyard_return_budget': '返庭院步数达到上限',
     'courtyard_return_incomplete': '尚未确认回到庭院',

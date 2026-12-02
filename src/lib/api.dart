@@ -32,7 +32,9 @@ class BotApi {
       path = Uri.parse(controlBase).resolve('/tomoe-ai/tasks/${Uri.encodeComponent(data['task'])}/run').toString();
     }
     if (path == '/game/stop' && data != null) {
-      path = Uri.parse(controlBase).resolve('/tomoe-ai/tasks/${Uri.encodeComponent(data['task'])}/stop').toString();
+      final cfg = '${data['config'] ?? ''}'.trim();
+      final q = cfg.isNotEmpty ? '?config=${Uri.encodeQueryComponent(cfg)}' : '';
+      path = Uri.parse(controlBase).resolve('/tomoe-ai/tasks/${Uri.encodeComponent(data['task'])}/stop$q').toString();
       data = null;
     }
     final uri = Uri.parse(base).resolve(path);
@@ -53,10 +55,10 @@ class BotApi {
     return decoded;
   }
 
-  Future<Map<String, dynamic>> run(String task, int maxActions) => request('/game/run', {
+  Future<Map<String, dynamic>> run(String task, int maxActions, {String config = 'tomoe1'}) => request('/game/run', {
         'task': task,
         'mode': 'model',
-        'config': 'tomoe1',
+        'config': config.trim().isEmpty ? 'tomoe1' : config.trim(),
         'allow_experimental': true,
         'max_actions': maxActions,
       });
@@ -131,7 +133,8 @@ class BotApi {
   /// 控制端 grounded 上下文；若控制进程无此路由则返回空 Map，不拖垮刷新。
   Future<Map<String, dynamic>> context() async {
     try {
-      return await request(Uri.parse(controlBase).resolve('/tomoe-ai/chat/context').toString());
+      return await request(Uri.parse(controlBase).resolve('/tomoe-ai/chat/context').toString())
+          .timeout(const Duration(seconds: 12));
     } catch (_) {
       return <String, dynamic>{};
     }
@@ -140,7 +143,7 @@ class BotApi {
   /// 目标支持目录（含 supported / support_note / completion_evidence）；老控制端无此路由时返回空 Map。
   Future<Map<String, dynamic>> goalsCatalog() async {
     try {
-      return await control('goals/catalog');
+      return await control('goals/catalog').timeout(const Duration(seconds: 12));
     } catch (_) {
       return <String, dynamic>{};
     }
@@ -149,13 +152,13 @@ class BotApi {
   /// 后端运行能力标识（run_modes / native / schedules）。
   Future<Map<String, dynamic>> capabilities() async {
     try {
-      return await control('capabilities');
+      return await control('capabilities').timeout(const Duration(seconds: 12));
     } catch (_) {
       return <String, dynamic>{};
     }
   }
 
-  /// 对话经控制端 /tomoe-ai/chat 执行（支持 API 工具调用干活，历史仅作为资料传递，不自动重放游戏动作）。
+  /// 对话经控制端 /tomoe-ai/chat 执行（支持多窗口目标与 API 工具调用干活，历史仅作为资料传递，不自动重放游戏动作）。
   Future<Map<String, dynamic>> chat(
     String text,
     String? image, {
@@ -164,6 +167,8 @@ class BotApi {
     List<Map<String, String>> history = const [],
     String? model,
     bool? useTools,
+    String? profile,
+    List<String>? targetProfiles,
   }) {
     return request(Uri.parse(controlBase).resolve('/tomoe-ai/chat').toString(), {
       'text': text,
@@ -173,6 +178,8 @@ class BotApi {
       'history': history,
       if (model != null && model.isNotEmpty) 'model': model,
       if (useTools != null) 'use_tools': useTools,
+      if (profile != null && profile.trim().isNotEmpty) 'profile': profile.trim(),
+      if (targetProfiles != null && targetProfiles.isNotEmpty) 'target_profiles': targetProfiles,
     });
   }
 
@@ -180,7 +187,7 @@ class BotApi {
 
   Future<Map<String, dynamic>> llmConfig() async {
     try {
-      return await control('llm/config');
+      return await control('llm/config').timeout(const Duration(seconds: 12));
     } catch (_) {
       return <String, dynamic>{};
     }
@@ -416,6 +423,21 @@ class BotApi {
   Future<Map<String, dynamic>> botScreen({String profile = 'tomoe1'}) =>
       control('bot/screen?profile=${Uri.encodeQueryComponent(profile)}');
 
+  /// 获取窗口缩略图预览（默认读最新缓存；fresh=true 时按需只读截一帧）。
+  Future<Map<String, dynamic>> botPreview({
+    String profile = 'tomoe1',
+    bool fresh = false,
+    int maxWidth = 480,
+  }) async {
+    try {
+      return await control(
+        'bot/preview?profile=${Uri.encodeQueryComponent(profile)}&fresh=${fresh ? 'true' : 'false'}&max_width=$maxWidth',
+      );
+    } catch (_) {
+      return <String, dynamic>{};
+    }
+  }
+
   /// 对当前卡点界面执行最多 maxClicks 次安全恢复点击（需已授予 screenshot_vision + direct_game_op）。
   Future<Map<String, dynamic>> botSelfHeal({
     String profile = 'tomoe1',
@@ -572,7 +594,7 @@ class BotApi {
 
   Future<Map<String, dynamic>> rollbackUpdate() => control('update/rollback', <String, dynamic>{});
 
-  // --- 多开模拟器探测与自动拉起（模拟器 + 阴阳师游戏）---
+  // --- 多开模拟器探测与自动拉起（MuMu / 雷电 / 通用 ADB + 阴阳师游戏）---
 
   Future<Map<String, dynamic>> emulators({bool includeGame = true}) async {
     try {
@@ -581,6 +603,86 @@ class BotApi {
       return <String, dynamic>{};
     }
   }
+
+  Future<Map<String, dynamic>> saveEmulatorProfile({
+    required String profile,
+    required String serial,
+    String? label,
+    String provider = 'adb',
+    String? vmIndex,
+    String? mumuRoot,
+    String? ldConsole,
+  }) =>
+      control('emulators/profiles', <String, dynamic>{
+        'profile': profile,
+        'serial': serial,
+        if (label != null && label.trim().isNotEmpty) 'label': label.trim(),
+        'provider': provider,
+        if (vmIndex != null && vmIndex.trim().isNotEmpty) 'vm_index': vmIndex.trim(),
+        if (mumuRoot != null && mumuRoot.trim().isNotEmpty) 'mumu_root': mumuRoot.trim(),
+        if (ldConsole != null && ldConsole.trim().isNotEmpty) 'ld_console': ldConsole.trim(),
+      });
+
+  Future<Map<String, dynamic>> deleteEmulatorProfile(String profile) async {
+    final uri = Uri.parse(controlBase).resolve('/tomoe-ai/emulators/profiles/${Uri.encodeComponent(profile)}');
+    final req = await client.openUrl('DELETE', uri).timeout(const Duration(seconds: 8));
+    final response = await req.close().timeout(const Duration(seconds: 30));
+    final text = await utf8.decoder.bind(response).join().timeout(const Duration(seconds: 30));
+    final decoded = decodeChatTransport(text);
+    if (response.statusCode >= 400 || decoded['ok'] == false) {
+      throw HttpException('HTTP ${response.statusCode}: $text');
+    }
+    return decoded;
+  }
+
+  // --- 多窗口并行目标接口 ---
+
+  Future<Map<String, dynamic>> allGoals() async {
+    try {
+      return await control('goals');
+    } catch (_) {
+      return <String, dynamic>{};
+    }
+  }
+
+  Future<Map<String, dynamic>> batchPrepareGoals({
+    required List<String> profiles,
+    required List<String> steps,
+    int maxActions = 20,
+    String text = '',
+    bool autoContinue = false,
+  }) =>
+      control('goals/batch/prepare', <String, dynamic>{
+        'profiles': profiles,
+        'steps': steps,
+        'max_actions': maxActions,
+        'text': text,
+        'auto_continue': autoContinue,
+      });
+
+  Future<Map<String, dynamic>> batchResumeGoals({
+    required bool confirmExecution,
+    required String requestId,
+    List<String>? profiles,
+    List<String>? goalIds,
+    bool? autoContinue,
+  }) =>
+      control('goals/batch/resume', <String, dynamic>{
+        'confirm_execution': confirmExecution,
+        'request_id': requestId,
+        if (profiles != null && profiles.isNotEmpty) 'profiles': profiles,
+        if (goalIds != null && goalIds.isNotEmpty) 'goal_ids': goalIds,
+        if (autoContinue != null) 'auto_continue': autoContinue,
+      });
+
+  Future<Map<String, dynamic>> batchPauseGoals({
+    List<String>? profiles,
+    List<String>? goalIds,
+  }) =>
+      control('goals/batch/pause', <String, dynamic>{
+        if (profiles != null && profiles.isNotEmpty) 'profiles': profiles,
+        if (goalIds != null && goalIds.isNotEmpty) 'goal_ids': goalIds,
+      });
 
   Future<Map<String, dynamic>> ensureEmulators({
     String? target,

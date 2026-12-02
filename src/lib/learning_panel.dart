@@ -13,11 +13,15 @@ class LearningPanel extends StatefulWidget {
   final BotApi api;
   final bool active;
   final VoidCallback? onTasksChanged;
+  final String activeProfile;
+  final List<String> availableProfiles;
   const LearningPanel({
     super.key,
     required this.api,
     this.active = false,
     this.onTasksChanged,
+    this.activeProfile = 'tomoe1',
+    this.availableProfiles = const ['tomoe1'],
   });
 
   @override
@@ -29,6 +33,22 @@ class LearningPanelState extends State<LearningPanel> {
   bool initialized = false;
   bool loading = false;
   String notice = '';
+  String? selectedInspectProfile;
+
+  String get _effectiveInspectProfile {
+    final chosen = (selectedInspectProfile ?? widget.activeProfile).trim();
+    return chosen.isEmpty ? 'tomoe1' : chosen;
+  }
+
+  List<String> get _inspectProfileOptions {
+    final opts = <String>[];
+    for (final p in [widget.activeProfile, ...widget.availableProfiles, _effectiveInspectProfile]) {
+      final c = p.trim();
+      if (c.isNotEmpty && !opts.contains(c)) opts.add(c);
+    }
+    if (opts.isEmpty) opts.add('tomoe1');
+    return opts;
+  }
 
   // Stage data
   Map<String, dynamic> trainStatus = {};
@@ -508,23 +528,24 @@ class LearningPanelState extends State<LearningPanel> {
 
   Future<void> inspectCurrentScreen() async {
     if (permBusy) return;
+    final prof = _effectiveInspectProfile;
     setState(() => permBusy = true);
     try {
-      final res = await widget.api.botScreen();
+      final res = await widget.api.botScreen(profile: prof);
       if (mounted) {
         final modeCn = ocrFusionModeLabel('${res['fusion_mode'] ?? ''}');
         final ocrCnt = (res['ocr_items'] as List? ?? []).length;
         setState(() {
           screenResult = res;
           notice = res['ok'] == true
-              ? '只读识图完成：${screenPageLabel('${res['page_guess'] ?? ''}')}'
+              ? '[$prof] 只读识图完成：${screenPageLabel('${res['page_guess'] ?? ''}')}'
                   ' · $modeCn · 安全按钮 ${(res['visible_safe_buttons'] as List? ?? []).length} 个'
                   '${ocrCnt > 0 ? ' · OCR 文本 $ocrCnt 条' : ''}'
-              : '识图未完成：${res['error'] ?? res}';
+              : '[$prof] 识图未完成：${res['error'] ?? res}';
         });
       }
     } catch (e) {
-      if (mounted) setState(() => notice = '只读识图失败：$e');
+      if (mounted) setState(() => notice = '[$prof] 只读识图失败：$e');
     } finally {
       if (mounted) setState(() => permBusy = false);
     }
@@ -532,12 +553,13 @@ class LearningPanelState extends State<LearningPanel> {
 
   Future<void> runSafeSelfHeal() async {
     if (permBusy) return;
+    final prof = _effectiveInspectProfile;
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
-        title: const Text('确认执行一次有界安全自愈'),
-        content: const Text(
-          '将在单设备锁与 action_policy fail-closed 护栏保护下，对当前卡点界面最多执行 2 次安全恢复点击，'
+        title: Text('确认对窗口「$prof」执行一次有界安全自愈'),
+        content: Text(
+          '将在 $prof 的独立设备锁与 action_policy fail-closed 护栏保护下，对当前卡点界面最多执行 2 次安全恢复点击，'
           '并在点击前后做 OpenCV 帧差确认画面变化。严禁充值/购买/抽卡/分解/切号。是否继续？',
         ),
         actions: [
@@ -549,7 +571,7 @@ class LearningPanelState extends State<LearningPanel> {
     if (ok != true || !mounted) return;
     setState(() => permBusy = true);
     try {
-      final res = await widget.api.botSelfHeal(maxClicks: 2);
+      final res = await widget.api.botSelfHeal(profile: prof, maxClicks: 2);
       if (mounted) {
         final acts = (res['actions_taken'] as List? ?? []).length;
         setState(() {
@@ -970,10 +992,21 @@ class LearningPanelState extends State<LearningPanel> {
                       icon: const Icon(Icons.text_fields_rounded, size: 17),
                       label: const Text('上传截图全文 OCR 检测'),
                     ),
+                    DropdownButton<String>(
+                      value: _effectiveInspectProfile,
+                      isDense: true,
+                      items: [
+                        for (final p in _inspectProfileOptions)
+                          DropdownMenuItem(value: p, child: Text('窗口：$p', style: const TextStyle(fontSize: 12))),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setState(() => selectedInspectProfile = v);
+                      },
+                    ),
                     OutlinedButton.icon(
                       onPressed: permBusy || botPerms['screenshot_vision'] != true ? null : inspectCurrentScreen,
                       icon: const Icon(Icons.visibility_outlined, size: 17),
-                      label: const Text('实时真机只读识图（tomoe1）'),
+                      label: Text('实时真机只读识图（$_effectiveInspectProfile）'),
                     ),
                     if (visionBusy || permBusy)
                       const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),

@@ -12,6 +12,7 @@ import 'goal_panel.dart';
 import 'emulator_manager_dialog.dart';
 import 'learning_panel.dart';
 import 'llm_settings_dialog.dart';
+import 'multi_window_deck.dart';
 import 'theme.dart';
 import 'boot.dart';
 import 'plans.dart';
@@ -121,6 +122,11 @@ class _WorkbenchState extends State<Workbench> {
   Map<String, dynamic> llmConfig = {};
   Map<String, dynamic> emulatorSummary = {};
   List<Map<String, dynamic>> emulatorInstances = [];
+  Map<String, Map<String, dynamic>> windowGoals = {};
+  Map<String, Map<String, dynamic>> windowDevices = {};
+  int maxConcurrentRuns = 4;
+  final Set<String> selectedTargetProfiles = <String>{};
+  String logFilterProfile = '';
   String? customControlBase;
   String? customTomoeAiDir;
   List<Map<String, dynamic>> tasks = [];
@@ -275,9 +281,6 @@ class _WorkbenchState extends State<Workbench> {
       } catch (_) {
         models = [];
       }
-      if (selectedModel.isEmpty && models.isNotEmpty) {
-        selectedModel = pickPreferredChatModel(models, hasImage: false) ?? '${models.first['id']}';
-      }
       Map<String, dynamic> prog = {};
       try {
         final local = File('${File(Platform.resolvedExecutable).parent.path}/play_progress.json');
@@ -303,6 +306,7 @@ class _WorkbenchState extends State<Workbench> {
         api.updateStatus(),
         api.llmConfig(),
         api.emulators(),
+        api.allGoals(),
       ]);
       if (!mounted) return;
       final catalogById = <String, Map<String, dynamic>>{};
@@ -316,7 +320,21 @@ class _WorkbenchState extends State<Workbench> {
       rawModelsMap.forEach((k, v) {
         if (v is Map) modelsById['$k'] = Map<String, dynamic>.from(v);
       });
+      final allGoalsResp = responses[13];
+      final parsedGoals = <String, Map<String, dynamic>>{};
+      if (allGoalsResp['goals'] is Map) {
+        (allGoalsResp['goals'] as Map).forEach((k, v) {
+          if (v is Map) parsedGoals['$k'] = Map<String, dynamic>.from(v);
+        });
+      }
+      final parsedDevices = <String, Map<String, dynamic>>{};
+      if (allGoalsResp['devices'] is Map) {
+        (allGoalsResp['devices'] as Map).forEach((k, v) {
+          if (v is Map) parsedDevices['$k'] = Map<String, dynamic>.from(v);
+        });
+      }
       bool newAgentMessage = false;
+      bool modelAutoReconciled = false;
       setState(() {
         playProgress = prog;
         health = responses[0];
@@ -332,12 +350,30 @@ class _WorkbenchState extends State<Workbench> {
             .whereType<Map>()
             .map((e) => Map<String, dynamic>.from(e))
             .toList();
-        if (selectedModel.isNotEmpty &&
-            models.isNotEmpty &&
-            !models.any((m) => '${m['id'] ?? ''}' == selectedModel)) {
-          selectedModel = '${llmConfig['model'] ?? ''}'.isNotEmpty
-              ? '${llmConfig['model']}'
-              : (pickPreferredChatModel(models, hasImage: false) ?? '${models.first['id']}');
+        if (allGoalsResp.isNotEmpty) {
+          windowGoals = parsedGoals;
+          windowDevices = parsedDevices;
+          final maxCap = (allGoalsResp['max_concurrent_runs'] as num?)?.toInt();
+          if (maxCap != null && maxCap > 0) maxConcurrentRuns = maxCap;
+          final activeProf = oasxScheduler.activeProfile.isEmpty ? 'tomoe1' : oasxScheduler.activeProfile;
+          if (parsedGoals.containsKey(activeProf)) {
+            currentGoal = parsedGoals[activeProf];
+          }
+        }
+        final cfgModel = '${llmConfig['agent_model'] ?? llmConfig['model'] ?? ''}'.trim();
+        final needsModelPick = selectedModel.isEmpty ||
+            (models.isNotEmpty && !models.any((m) => '${m['id'] ?? ''}' == selectedModel));
+        if (needsModelPick) {
+          final nextModel = (cfgModel.isNotEmpty &&
+                  (models.isEmpty || models.any((m) => '${m['id'] ?? ''}' == cfgModel)))
+              ? cfgModel
+              : (models.isNotEmpty
+                  ? (pickPreferredChatModel(models, hasImage: false) ?? '${models.first['id']}')
+                  : cfgModel);
+          if (nextModel.isNotEmpty && nextModel != selectedModel) {
+            selectedModel = nextModel;
+            modelAutoReconciled = true;
+          }
         }
         if (loop.isNotEmpty) status['agent_loop'] = loop;
         sharedContext = responses[3];
@@ -382,7 +418,7 @@ class _WorkbenchState extends State<Workbench> {
       if (newAgentMessage) {
         _scrollToLatestChat();
       }
-      if (sharedContext['agent_session'] != null) {
+      if (sharedContext['agent_session'] != null || modelAutoReconciled) {
         unawaited(persist().catchError((Object e) {
           if (mounted) setState(() => notice = '代理进度保存失败：$e');
         }));
@@ -498,6 +534,70 @@ class _WorkbenchState extends State<Workbench> {
     );
   }
 
+  List<String> _allKnownProfiles() {
+    final out = <String>[];
+    void add(String p) {
+      final c = p.trim();
+      if (c.isNotEmpty && !out.contains(c)) out.add(c);
+    }
+
+    for (final inst in emulatorInstances) {
+      add('${inst['profile'] ?? ''}');
+    }
+    for (final p in windowGoals.keys) {
+      add(p);
+    }
+    for (final p in oasxScheduler.profiles.keys) {
+      add(p);
+    }
+    add(oasxScheduler.activeProfile.isEmpty ? 'tomoe1' : oasxScheduler.activeProfile);
+    return out;
+  }
+
+  List<String> _effectiveTargetProfiles() {
+    final known = _allKnownProfiles();
+    final picked = selectedTargetProfiles.where(known.contains).toList();
+    if (picked.isNotEmpty) return picked;
+    final activeProf = oasxScheduler.activeProfile.isEmpty ? 'tomoe1' : oasxScheduler.activeProfile;
+    return [activeProf];
+  }
+
+  void _selectFocusedProfile(String prof) {
+    final clean = prof.trim();
+    if (clean.isEmpty) return;
+    if (!oasxScheduler.profiles.containsKey(clean)) {
+      oasxScheduler.addProfile(clean);
+    } else {
+      oasxScheduler.selectProfile(clean);
+    }
+    setState(() {
+      if (windowGoals.containsKey(clean)) {
+        currentGoal = windowGoals[clean];
+      }
+    });
+  }
+
+  Future<void> _batchPauseAllWindows() async {
+    try {
+      final res = await api.batchPauseGoals();
+      if (!mounted) return;
+      final pausedN = (res['paused_count'] as num? ?? 0).toInt();
+      final stoppedN = (res['stopped_run_ids'] as List? ?? []).length;
+      setState(() => notice = '已向全部窗口发送暂停指令（暂停目标 $pausedN 个，停止运行 $stoppedN 个）');
+      if (res['goals'] is Map) {
+        final nextGoals = <String, Map<String, dynamic>>{};
+        (res['goals'] as Map).forEach((k, v) {
+          if (v is Map) nextGoals['$k'] = Map<String, dynamic>.from(v);
+        });
+        setState(() => windowGoals = nextGoals);
+      }
+      unawaited(goalKey.currentState?.load());
+      unawaited(refresh());
+    } catch (e) {
+      if (mounted) setState(() => notice = '全部暂停未确认：$e');
+    }
+  }
+
   Future<void> send({String? overrideText, String? overrideModel}) async {
     final text = (overrideText ?? input.text).trim();
     final attachment = overrideText == null ? image : null;
@@ -505,6 +605,8 @@ class _WorkbenchState extends State<Workbench> {
     final safeHistory = ChatContent.historyTurns(messages);
     final recentHistory = safeHistory.skip(safeHistory.length > 12 ? safeHistory.length - 12 : 0).toList();
     final requestModel = _resolveTurnModel(hasImage: attachment != null, explicitOverride: overrideModel);
+    final targets = _effectiveTargetProfiles();
+    final primaryProf = targets.first;
     setState(() {
       sending = true;
       if (overrideText == null) {
@@ -522,6 +624,8 @@ class _WorkbenchState extends State<Workbench> {
         history: recentHistory,
         model: requestModel,
         useTools: agentToolsMode,
+        profile: primaryProf,
+        targetProfiles: targets.length > 1 ? targets : null,
       );
       var content = ChatContent.fromResponse(reply, previousUser: text, source: '${reply['source'] ?? 'model'}');
       var autoSwitchedChinese = false;
@@ -690,10 +794,42 @@ class _WorkbenchState extends State<Workbench> {
     }
   }
 
+  Future<void> _prepareForTargets(List<String> steps, {String text = ''}) async {
+    final targets = _effectiveTargetProfiles();
+    if (targets.length <= 1) {
+      await goalKey.currentState?.prepare(steps, limit, text: text, profile: targets.first);
+      if (mounted) {
+        setState(() => notice = '已为窗口 ${targets.first} 保存目标（不会自动执行）；请核对支持情况与回执。');
+      }
+      return;
+    }
+    try {
+      final res = await api.batchPrepareGoals(
+        profiles: targets,
+        steps: steps,
+        maxActions: limit,
+        text: text,
+        autoContinue: autoRunMode,
+      );
+      if (!mounted) return;
+      final okN = (res['prepared_count'] as num? ?? 0).toInt();
+      if (res['goals'] is Map) {
+        final nextGoals = <String, Map<String, dynamic>>{};
+        (res['goals'] as Map).forEach((k, v) {
+          if (v is Map) nextGoals['$k'] = Map<String, dynamic>.from(v);
+        });
+        setState(() => windowGoals = nextGoals);
+      }
+      setState(() => notice = '已并行保存至 $okN/${targets.length} 个窗口（${targets.join('、')}），均处于待确认状态，不会自动执行。');
+      unawaited(goalKey.currentState?.load());
+    } catch (e) {
+      if (mounted) setState(() => notice = '多窗口批量保存目标失败：$e');
+    }
+  }
+
   Future<void> runSelected() async {
     if (selected == null) return;
-    await goalKey.currentState?.prepare([selected!], limit);
-    if (mounted) setState(() => notice = '目标仅保存，不会自动执行；请核对支持情况与回执。');
+    await _prepareForTargets([selected!]);
   }
 
   Future<void> runAllSupportedTasks() async {
@@ -705,12 +841,10 @@ class _WorkbenchState extends State<Workbench> {
       if (mounted) setState(() => notice = '当前任务目录中暂无已支持实机派发的任务，请先刷新或核对门禁状态。');
       return;
     }
-    await goalKey.currentState?.prepare(
+    await _prepareForTargets(
       supported,
-      limit,
       text: '全部已支持阴阳师任务（${supported.length}项）',
     );
-    if (mounted) setState(() => notice = '已载入全部 ${supported.length} 项已支持任务；不会自动执行，请核对后点击「确认执行 / 续接」。');
   }
 
   Future<void> refreshLoop() async {
@@ -729,20 +863,29 @@ class _WorkbenchState extends State<Workbench> {
   }
 
   Future<void> stop() async {
-    final runs = (status['runs'] as List? ?? []).whereType<Map>().where((r) => r['status'] == 'running' && r['config'] == 'tomoe1').toList();
-    if (runs.isEmpty) {
+    final runs = (status['runs'] as List? ?? [])
+        .whereType<Map>()
+        .where((r) => r['status'] == 'running' || r['status'] == 'stopping')
+        .toList();
+    final hasRunningGoal = windowGoals.values
+        .any((g) => ['running', 'dispatching', 'pausing'].contains('${g['state'] ?? ''}'));
+    if (runs.isEmpty && !hasRunningGoal) {
       setState(() => notice = '当前状态中没有运行任务');
       return;
     }
     try {
-      for (final run in runs) {
-        final result = await api.request('/game/stop', {'task': run['task']});
-        if (mounted) setState(() => notice = '停止服务返回：${jsonEncode(result)}');
+      await _batchPauseAllWindows();
+    } catch (_) {
+      try {
+        for (final run in runs) {
+          final result = await api.request('/game/stop', {'task': run['task'], 'config': run['config']});
+          if (mounted) setState(() => notice = '停止服务返回：${jsonEncode(result)}');
+        }
+      } catch (e) {
+        if (mounted) setState(() => notice = '停止请求未确认：$e');
       }
-    } catch (e) {
-      if (mounted) setState(() => notice = '停止请求未确认：$e');
+      await refresh();
     }
-    await refresh();
   }
 
   String loopStateLabel() {
@@ -1152,6 +1295,94 @@ class _WorkbenchState extends State<Workbench> {
                 );
               },
             ),
+            Builder(
+              builder: (_) {
+                final knownProfs = _allKnownProfiles();
+                final activeProf = oasxScheduler.activeProfile.isEmpty ? 'tomoe1' : oasxScheduler.activeProfile;
+                final runningGoalsN = windowGoals.values
+                    .where((g) => ['running', 'dispatching', 'pausing'].contains('${g['state'] ?? ''}'))
+                    .length;
+                if (knownProfs.length <= 1 && runningGoalsN == 0) {
+                  return const SizedBox.shrink();
+                }
+                return Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (knownProfs.length > 1) ...[
+                      const SizedBox(width: 8),
+                      for (final prof in knownProfs.take(5)) ...[
+                        Builder(
+                          builder: (_) {
+                            final g = windowGoals[prof];
+                            final gs = '${g?['state'] ?? ''}';
+                            final selectedNow = prof == activeProf;
+                            final dotColor = switch (gs) {
+                              'running' || 'dispatching' => const Color(0xFF3DDC97),
+                              'pausing' || 'needs_verification' => Colors.orangeAccent,
+                              'failed' || 'blocked' => Colors.redAccent,
+                              'completed' => const Color(0xFF4BE3AC),
+                              'paused' => kTomoeCyanSoft,
+                              _ => Colors.white38,
+                            };
+                            return Padding(
+                              padding: const EdgeInsets.only(right: 5),
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(14),
+                                onTap: () => _selectFocusedProfile(prof),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: selectedNow ? const Color(0x2E5EC8E8) : const Color(0x160C1622),
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(
+                                      color: selectedNow ? const Color(0x995EC8E8) : kTomoeLine,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Container(
+                                        width: 6,
+                                        height: 6,
+                                        decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
+                                      ),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        gs == 'running' || gs == 'dispatching'
+                                            ? '$prof · 运行中'
+                                            : (gs == 'needs_verification'
+                                                ? '$prof · 待核实'
+                                                : (gs == 'paused' ? '$prof · 待确认' : '$prof · 窗口')),
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          color: selectedNow ? Colors.white : Colors.white70,
+                                          fontWeight: selectedNow ? FontWeight.w600 : FontWeight.w400,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ],
+                    ],
+                    if (runningGoalsN > 0) ...[
+                      const SizedBox(width: 4),
+                      pill(
+                        leading: const Icon(Icons.pause_circle_outline, size: 14, color: Colors.orangeAccent),
+                        label: '并行 $runningGoalsN 窗',
+                        value: '全部暂停',
+                        valueColor: Colors.orangeAccent,
+                        borderColor: Colors.orangeAccent.withValues(alpha: 0.6),
+                        onTap: _batchPauseAllWindows,
+                      ),
+                    ],
+                  ],
+                );
+              },
+            ),
             if (error.isNotEmpty) ...[
               const SizedBox(width: 8),
               Container(
@@ -1346,7 +1577,7 @@ class _WorkbenchState extends State<Workbench> {
                             loop: loop,
                             active: page == 3,
                             onPrepare: (steps, text) async {
-                              await goalKey.currentState?.prepare(steps, limit, text: text);
+                              await _prepareForTargets(steps, text: text);
                               if (mounted) setState(() => page = 1);
                             },
                           ),
@@ -1354,6 +1585,8 @@ class _WorkbenchState extends State<Workbench> {
                             key: learningKey,
                             api: api,
                             active: page == 4,
+                            activeProfile: oasxScheduler.activeProfile.isEmpty ? 'tomoe1' : oasxScheduler.activeProfile,
+                            availableProfiles: _allKnownProfiles(),
                             onTasksChanged: refresh,
                           ),
                         ],
@@ -1539,6 +1772,83 @@ class _WorkbenchState extends State<Workbench> {
                       ),
                     ),
                   ),
+                ),
+                const SizedBox(width: 8),
+                Builder(
+                  builder: (_) {
+                    final targets = _effectiveTargetProfiles();
+                    final known = _allKnownProfiles();
+                    final activeProf = oasxScheduler.activeProfile.isEmpty ? 'tomoe1' : oasxScheduler.activeProfile;
+                    final label = targets.length > 1 ? '目标 ${targets.length} 窗' : '窗口 ${targets.first}';
+                    return PopupMenuButton<String>(
+                      tooltip: '选择对话指令对应的目标游戏窗口（可多选并行）',
+                      onSelected: (val) {
+                        setState(() {
+                          if (val == '__all__') {
+                            selectedTargetProfiles
+                              ..clear()
+                              ..addAll(known);
+                          } else if (val == '__single__') {
+                            selectedTargetProfiles.clear();
+                          } else {
+                            if (selectedTargetProfiles.contains(val)) {
+                              selectedTargetProfiles.remove(val);
+                            } else {
+                              if (selectedTargetProfiles.isEmpty && activeProf != val) {
+                                selectedTargetProfiles.add(activeProf);
+                              }
+                              selectedTargetProfiles.add(val);
+                            }
+                          }
+                        });
+                      },
+                      itemBuilder: (_) => [
+                        PopupMenuItem(
+                          value: '__single__',
+                          child: Text('仅当前聚焦窗口（$activeProf）'),
+                        ),
+                        PopupMenuItem(
+                          value: '__all__',
+                          child: Text('全选全部窗口（${known.length} 窗并行）'),
+                        ),
+                        const PopupMenuDivider(),
+                        for (final p in known)
+                          CheckedPopupMenuItem(
+                            value: p,
+                            checked: targets.contains(p),
+                            child: Text(p),
+                          ),
+                      ],
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: targets.length > 1 ? const Color(0x285EC8E8) : Colors.white10,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: targets.length > 1 ? const Color(0x775EC8E8) : Colors.white24,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.window_rounded,
+                              size: 12,
+                              color: targets.length > 1 ? kTomoeCyan : Colors.white60,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              label,
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: targets.length > 1 ? kTomoeCyanSoft : Colors.white70,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
                 ),
                 if (reasoningWarn) ...[
                   const SizedBox(width: 8),
@@ -1742,12 +2052,22 @@ class _WorkbenchState extends State<Workbench> {
                             .contains(msgKind)) {
                       actionLabel = msgKind == 'permission_required' ? '前往开启识图权限' : '打开本地视觉与权限面板';
                       onAction = () => _openLearningSection(msgKind == 'screen_inspect' ? 1 : 5);
+                    } else if (assistant && msgKind == 'model_error') {
+                      actionLabel = '打开自定义 API 接口';
+                      onAction = openLlmApiSettings;
                     } else if (assistant && const ['emulator_launch', 'emulators'].contains(msgKind)) {
                       actionLabel = '打开多开模拟器管理';
                       onAction = openEmulatorManager;
                     } else if (assistant && msgKind == 'agent_action') {
-                      actionLabel = '打开带教与混合决策面板';
-                      onAction = () => _openLearningSection(5);
+                      final hasApiOrDiagTool = rawTraces.any((tr) =>
+                          const ['diagnose_system', 'test_and_switch_llm_api', 'repair_environment_or_service']
+                              .contains('${tr['tool'] ?? ''}'));
+                      actionLabel = hasApiOrDiagTool ? '打开自定义 API 接口' : '打开带教与混合决策面板';
+                      onAction = hasApiOrDiagTool ? openLlmApiSettings : () => _openLearningSection(5);
+                      if (hasApiOrDiagTool) {
+                        secondaryActionLabel = '打开带教面板';
+                        onSecondaryAction = () => _openLearningSection(5);
+                      }
                     }
                     return SceneMessage(
                       key: ValueKey('message-$msgIndex'),
@@ -1856,67 +2176,147 @@ class _WorkbenchState extends State<Workbench> {
       ('data', '已有样本'),
       ('learned', '新学任务'),
     ];
-    return Column(
+    final knownProfiles = _allKnownProfiles();
+    final effTargets = _effectiveTargetProfiles();
+    final activeProf = oasxScheduler.activeProfile.isEmpty ? 'tomoe1' : oasxScheduler.activeProfile;
+    return ListView(
+      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 12),
       children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 12),
+        MultiWindowGoalDeck(
+          api: api,
+          activeProfile: activeProf,
+          emulatorInstances: emulatorInstances,
+          allGoals: windowGoals,
+          devices: windowDevices,
+          schedulerProfiles: oasxScheduler.profiles.keys.toList(),
+          maxConcurrentRuns: maxConcurrentRuns,
+          defaultAutoRun: autoRunMode,
+          onSelectProfile: _selectFocusedProfile,
+          onOpenEmulatorManager: openEmulatorManager,
+          onGoalsMutated: () {
+            unawaited(goalKey.currentState?.load());
+            unawaited(refresh());
+          },
+        ),
+        const SizedBox(height: 10),
+        GoalPanel(
+          key: goalKey,
+          api: api,
+          activeProfile: activeProf,
+          autoRunMode: autoRunMode,
+          onAutoRunModeChanged: (v) {
+            setState(() => autoRunMode = v);
+            unawaited(persist().catchError((Object _) {}));
+          },
+          onGoalChanged: (g) {
+            if (mounted) setState(() => currentGoal = g);
+          },
+          onAllGoalsChanged: (all) {
+            if (mounted) setState(() => windowGoals = all);
+          },
+        ),
+        const SizedBox(height: 10),
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: kTomoeGlassStrong,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: kTomoeLine),
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              GoalPanel(
-                key: goalKey,
-                api: api,
-                activeProfile: oasxScheduler.activeProfile.isEmpty ? 'tomoe1' : oasxScheduler.activeProfile,
-                autoRunMode: autoRunMode,
-                onAutoRunModeChanged: (v) {
-                  setState(() => autoRunMode = v);
-                  unawaited(persist().catchError((Object _) {}));
-                },
-                onGoalChanged: (g) {
-                  if (mounted) setState(() => currentGoal = g);
-                },
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  const Text('目标投放窗口：', style: TextStyle(fontSize: 12, color: Colors.white70)),
+                  for (final prof in knownProfiles)
+                    FilterChip(
+                      visualDensity: VisualDensity.compact,
+                      selected: effTargets.contains(prof),
+                      label: Text(prof, style: const TextStyle(fontSize: 11.5)),
+                      onSelected: (checked) {
+                        setState(() {
+                          if (selectedTargetProfiles.isEmpty) {
+                            selectedTargetProfiles.addAll(effTargets);
+                          }
+                          if (checked) {
+                            selectedTargetProfiles.add(prof);
+                          } else {
+                            selectedTargetProfiles.remove(prof);
+                            if (selectedTargetProfiles.isEmpty) {
+                              selectedTargetProfiles.add(activeProf);
+                            }
+                          }
+                        });
+                      },
+                    ),
+                  if (knownProfiles.length > 1)
+                    TextButton(
+                      style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                      onPressed: () {
+                        setState(() {
+                          if (effTargets.length == knownProfiles.length) {
+                            selectedTargetProfiles
+                              ..clear()
+                              ..add(activeProf);
+                          } else {
+                            selectedTargetProfiles
+                              ..clear()
+                              ..addAll(knownProfiles);
+                          }
+                        });
+                      },
+                      child: Text(
+                        effTargets.length == knownProfiles.length ? '仅当前窗' : '全选 (${knownProfiles.length})',
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                    ),
+                ],
               ),
               const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: kTomoeGlassStrong,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: kTomoeLine),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 10,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        FilledButton.icon(
-                          onPressed: selected == null || busyTask != null ? null : runSelected,
-                          style: FilledButton.styleFrom(
-                            backgroundColor: kTomoeCyan.withValues(alpha: 0.92),
-                            foregroundColor: const Color(0xFF071015),
-                            disabledBackgroundColor: Colors.white12,
-                            disabledForegroundColor: Colors.white38,
-                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                          ),
-                          icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                          label: Text(busyTask != null ? '提交中' : '保存所选目标（不执行）'),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: busyTask != null ? null : runAllSupportedTasks,
-                          style: OutlinedButton.styleFrom(
-                            backgroundColor: const Color(0x1E5EC8E8),
-                            foregroundColor: kTomoeCyanSoft,
-                            side: const BorderSide(color: Color(0x4D5EC8E8)),
-                            padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                          ),
-                          icon: const Icon(Icons.playlist_add_check_rounded, size: 18),
-                          label: const Text('载入全部已支持任务（不执行）'),
-                        ),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  FilledButton.icon(
+                    onPressed: selected == null || busyTask != null ? null : runSelected,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: kTomoeCyan.withValues(alpha: 0.92),
+                      foregroundColor: const Color(0xFF071015),
+                      disabledBackgroundColor: Colors.white12,
+                      disabledForegroundColor: Colors.white38,
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                    label: Text(
+                      busyTask != null
+                          ? '提交中'
+                          : (effTargets.length > 1
+                              ? '保存到 ${effTargets.length} 个窗口（不执行）'
+                              : '保存所选目标（不执行）'),
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: busyTask != null ? null : runAllSupportedTasks,
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: const Color(0x1E5EC8E8),
+                      foregroundColor: kTomoeCyanSoft,
+                      side: const BorderSide(color: Color(0x4D5EC8E8)),
+                      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    icon: const Icon(Icons.playlist_add_check_rounded, size: 18),
+                    label: Text(
+                      effTargets.length > 1
+                          ? '批量载入全部已支持任务（${effTargets.length} 窗）'
+                          : '载入全部已支持任务（不执行）',
+                    ),
+                  ),
                         Container(
                           height: 40,
                           padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -2096,20 +2496,18 @@ class _WorkbenchState extends State<Workbench> {
                             ),
                         ],
                       ),
-                    ],
-                  ],
-                ),
-              ),
+              ],
             ],
           ),
         ),
-        Expanded(
-          child: tasks.isEmpty
-              ? const Center(child: Text('暂无任务数据。请检查服务连接。'))
-              : ListView(
-                  padding: const EdgeInsets.all(28),
-                  children: [
-                    for (final group in groups) ...[
+        const SizedBox(height: 12),
+        if (tasks.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 48),
+            child: Center(child: Text('暂无任务数据。请检查服务连接。')),
+          )
+        else ...[
+          for (final group in groups) ...[
                       Padding(
                         padding: const EdgeInsets.only(top: 12, bottom: 12),
                         child: Text(group, style: Theme.of(context).textTheme.titleMedium),
@@ -2217,9 +2615,7 @@ class _WorkbenchState extends State<Workbench> {
                         ),
                     ],
                   ],
-                ),
-        ),
-      ],
+                ],
     );
   }
 
@@ -2356,29 +2752,76 @@ class _WorkbenchState extends State<Workbench> {
           ],
           if (runs.isNotEmpty) ...[
             const SizedBox(height: 10),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('运行记录列表（${runs.length} 条）', style: const TextStyle(fontWeight: FontWeight.w600)),
-                    const SizedBox(height: 6),
-                    for (final r in runs.take(15))
-                      Builder(
-                        builder: (_) {
-                          final st = r['stats'] is Map ? r['stats'] as Map : const {};
-                          final cl = st['cleanup'] is Map ? st['cleanup'] as Map : const {};
-                          final yardOk = st['courtyard_verified'] == true ||
-                              (cl['state'] == 'courtyard_observed' && cl['at_courtyard'] == true);
-                          final completed = st['task_completed'] == true;
-                          final rsn = terminalReasonLabel('${st['reason'] ?? r['reason'] ?? ''}');
-                          return ListTile(
-                            dense: true,
-                            contentPadding: EdgeInsets.zero,
-                            title: Row(
-                              children: [
-                                Flexible(child: Text('${r['name'] ?? r['task'] ?? '任务'} · ${r['id'] ?? ''}')),
+            Builder(
+              builder: (_) {
+                final runProfiles = runs
+                    .map((r) => '${r['config'] ?? 'tomoe1'}'.trim())
+                    .where((s) => s.isNotEmpty)
+                    .toSet()
+                    .toList()
+                  ..sort();
+                final filteredRuns = logFilterProfile.isEmpty
+                    ? runs
+                    : runs.where((r) => '${r['config'] ?? 'tomoe1'}' == logFilterProfile).toList();
+                return Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              '运行记录列表（${filteredRuns.length}/${runs.length} 条）',
+                              style: const TextStyle(fontWeight: FontWeight.w600),
+                            ),
+                            if (runProfiles.length > 1) ...[
+                              ChoiceChip(
+                                visualDensity: VisualDensity.compact,
+                                label: const Text('全部窗口', style: TextStyle(fontSize: 11)),
+                                selected: logFilterProfile.isEmpty,
+                                onSelected: (_) => setState(() => logFilterProfile = ''),
+                              ),
+                              for (final p in runProfiles)
+                                ChoiceChip(
+                                  visualDensity: VisualDensity.compact,
+                                  label: Text(p, style: const TextStyle(fontSize: 11)),
+                                  selected: logFilterProfile == p,
+                                  onSelected: (_) => setState(() => logFilterProfile = p),
+                                ),
+                            ],
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        for (final r in filteredRuns.take(20))
+                          Builder(
+                            builder: (_) {
+                              final st = r['stats'] is Map ? r['stats'] as Map : const {};
+                              final cl = st['cleanup'] is Map ? st['cleanup'] as Map : const {};
+                              final yardOk = st['courtyard_verified'] == true ||
+                                  (cl['state'] == 'courtyard_observed' && cl['at_courtyard'] == true);
+                              final completed = st['task_completed'] == true;
+                              final rsn = terminalReasonLabel('${st['reason'] ?? r['reason'] ?? ''}');
+                              final cfgName = '${r['config'] ?? 'tomoe1'}';
+                              return ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                title: Row(
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                      margin: const EdgeInsets.only(right: 6),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0x225EC8E8),
+                                        borderRadius: BorderRadius.circular(6),
+                                        border: Border.all(color: const Color(0x555EC8E8)),
+                                      ),
+                                      child: Text(cfgName, style: const TextStyle(fontSize: 10, color: kTomoeCyanSoft)),
+                                    ),
+                                    Flexible(child: Text('${r['name'] ?? r['task'] ?? '任务'} · ${r['id'] ?? ''}')),
                                 if (completed) ...[
                                   const SizedBox(width: 6),
                                   Container(
@@ -2412,11 +2855,13 @@ class _WorkbenchState extends State<Workbench> {
                           );
                         },
                       ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-            ),
-          ],
+              );
+            },
+          ),
+        ],
           const SizedBox(height: 10),
           Card(
             child: ExpansionTile(

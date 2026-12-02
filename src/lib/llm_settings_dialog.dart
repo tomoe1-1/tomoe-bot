@@ -29,11 +29,11 @@ class _ApiPreset {
 
 const List<_ApiPreset> _kApiPresets = [
   _ApiPreset(
-    label: 'Tomoe 公益内置（免 Key）',
-    provider: 'openai',
-    baseUrl: 'https://tomoe-ai-hub.tomoe-ai.workers.dev/v1',
-    models: ['wujing-285b', 'wenshu-750b', 'xiaobailong-9b', 'jinchanzi-816b'],
-    supportsVision: false,
+    label: 'Kilo 免费池（免 Key）',
+    provider: 'kilo',
+    baseUrl: 'https://api.kilo.ai/api/gateway',
+    models: ['baidu/ernie-5.5-flash-preview:free', 'kilo-auto/free', 'nvidia/nemotron-3.5-super-vl:free', 'stealth/glyph-cluster'],
+    supportsVision: true,
     clearKey: true,
   ),
   _ApiPreset(
@@ -63,14 +63,6 @@ const List<_ApiPreset> _kApiPresets = [
     baseUrl: 'http://127.0.0.1:11434/v1',
     models: ['qwen2.5:14b', 'llama3.1:8b'],
     supportsVision: false,
-    clearKey: true,
-  ),
-  _ApiPreset(
-    label: 'Kilo 免费池',
-    provider: 'kilo',
-    baseUrl: 'https://api.kilo.ai/api/gateway',
-    models: ['stealth/glyph-cluster', 'reflection/beam-free', 'kilo-auto/free', 'nvidia/nemotron-3.5-super-vl:free'],
-    supportsVision: true,
     clearKey: true,
   ),
 ];
@@ -404,7 +396,7 @@ class _LlmApiSettingsDialogState extends State<_LlmApiSettingsDialog> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      '支持内置免 Key 公益代理，也支持任意 OpenAI 兼容自定义 API（中转站 / DeepSeek / OpenRouter / 硅基流动 / 本地 Ollama）。保存后同时驱动对话、13 项工具干活、遇卡自愈与带教液态小模型（Liquid CfC）。',
+                      '支持免费池与任意 OpenAI 兼容自定义 API（中转站 / DeepSeek / OpenRouter / 硅基流动 / 本地 OFM / 本地 Ollama）。保存后同时驱动对话、21 项工具干活（含深度排查与受控修复）、遇卡自愈与带教液态小模型（Liquid CfC）。',
                       style: TextStyle(fontSize: 12, color: Colors.white60, height: 1.45),
                     ),
                     const SizedBox(height: 10),
@@ -485,7 +477,7 @@ class _LlmApiSettingsDialogState extends State<_LlmApiSettingsDialog> {
                             decoration: InputDecoration(
                               labelText: hasSavedKey
                                   ? 'API Key（已保存：$savedKeyMasked，留空保持不变）'
-                                  : 'API Key（sk-...；公益内置代理 / Kilo / Ollama 可留空）',
+                                  : 'API Key（sk-...；Kilo 免费池 / 本地 Ollama 可留空）',
                               filled: true,
                               fillColor: const Color(0x14FFFFFF),
                               isDense: true,
