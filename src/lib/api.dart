@@ -55,12 +55,26 @@ class BotApi {
     return decoded;
   }
 
-  Future<Map<String, dynamic>> run(String task, int maxActions, {String config = 'tomoe1'}) => request('/game/run', {
+  Future<Map<String, dynamic>> run(
+    String task,
+    int maxActions, {
+    String config = 'tomoe1',
+    bool confirmExecution = false,
+    String? chessLineup,
+  }) =>
+      request('/game/run', {
         'task': task,
         'mode': 'model',
         'config': config.trim().isEmpty ? 'tomoe1' : config.trim(),
         'allow_experimental': true,
         'max_actions': maxActions,
+        if (confirmExecution) 'confirm_execution': true,
+        if (chessLineup != null && chessLineup.trim().isNotEmpty) 'chess_lineup': chessLineup.trim(),
+      });
+
+  Future<Map<String, dynamic>> stopTask(String task, {String? config}) => request('/game/stop', {
+        'task': task,
+        if (config != null && config.trim().isNotEmpty) 'config': config.trim(),
       });
 
   /// 离线回放验证（不触碰设备 / 模拟器）。
@@ -705,6 +719,46 @@ class BotApi {
           'wait_game_s': waitGameSeconds,
         },
       ).timeout(const Duration(seconds: 150));
+
+  // --- OAS 完整任务参数（换御魂 / 模式选择 / 战斗 / 邀请 / 商店勾选等）---
+
+  Future<Map<String, dynamic>> taskConfig(String task, {String profile = 'tomoe1'}) async {
+    final prof = profile.trim().isEmpty ? 'tomoe1' : profile.trim();
+    return control('tasks/${Uri.encodeComponent(task)}/config?profile=${Uri.encodeQueryComponent(prof)}');
+  }
+
+  Future<Map<String, dynamic>> saveTaskConfig(
+    String task,
+    Map<String, Map<String, dynamic>> groups, {
+    String profile = 'tomoe1',
+  }) {
+    final prof = profile.trim().isEmpty ? 'tomoe1' : profile.trim();
+    return control('tasks/${Uri.encodeComponent(task)}/config', <String, dynamic>{
+      'profile': prof,
+      'groups': groups,
+    });
+  }
+
+  Future<Map<String, dynamic>> resetTaskConfig(
+    String task, {
+    String profile = 'tomoe1',
+    String? group,
+  }) {
+    final prof = profile.trim().isEmpty ? 'tomoe1' : profile.trim();
+    return control('tasks/${Uri.encodeComponent(task)}/config/reset', <String, dynamic>{
+      'profile': prof,
+      if (group != null && group.trim().isNotEmpty) 'group': group.trim(),
+    });
+  }
+
+  Future<Map<String, dynamic>> taskConfigsSummary({String profile = 'tomoe1'}) async {
+    final prof = profile.trim().isEmpty ? 'tomoe1' : profile.trim();
+    try {
+      return await control('oas/task-configs/summary?profile=${Uri.encodeQueryComponent(prof)}');
+    } catch (_) {
+      return <String, dynamic>{};
+    }
+  }
 
   Future<Map<String, dynamic>> control(String path, [Map<String, dynamic>? body]) =>
       request(Uri.parse(controlBase).resolve('/tomoe-ai/$path').toString(), body)

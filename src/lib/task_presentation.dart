@@ -51,7 +51,9 @@ const taskLabels = <String, Map<String, String>>{
   "Pets": {"name": "小猫咪", "group": "日常任务"},
   "Quiz": {"name": "智力竞赛", "group": "限时活动"},
   "RealmRaid": {"name": "个人突破", "group": "阴阳寮"},
+  "Restart": {"name": "重启", "group": "脚本"},
   "RyouToppa": {"name": "寮突破", "group": "阴阳寮"},
+  "Script": {"name": "脚本设置", "group": "脚本"},
   "Secret": {"name": "秘闻副本", "group": "每周任务"},
   "SixRealms": {"name": "六道之门", "group": "御魂副本"},
   "Sougenbi": {"name": "业原火", "group": "御魂副本"},
@@ -81,8 +83,8 @@ String cfcGradeLabel(String? grade) => const {
 
 String cfcProvenanceLabel(String? provenance) => const {
       'real_log': '实机轨迹',
-      'oas_teacher': 'OAS带教蒸馏',
-      'teacher_distilled': 'OAS带教蒸馏',
+      'oas_teacher': '大模型带教蒸馏',
+      'teacher_distilled': '大模型带教蒸馏',
     }[provenance] ?? (provenance?.isNotEmpty == true ? provenance! : '');
 
 String terminalReasonLabel(String? reason) {
@@ -176,6 +178,7 @@ String depthLabel(String? depth) {
         'learned_candidate': '新学候选',
         'oas_teacher_ready': '大模型带教就绪',
         'excluded_by_policy': '按策略排除',
+        'system_config': '系统配置',
       }[depth] ??
       depth;
 }

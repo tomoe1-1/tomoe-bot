@@ -112,6 +112,27 @@ String normalizeOasxTimeDelta(String raw) {
   return '${two(days)} ${two(hours)}:${two(mins)}:${two(secs)}';
 }
 
+/// Parses `HH:MM:SS` duration strings (supports >24h such as `25:59:55` for realm cards).
+Duration? parseHmsDuration(String? raw) {
+  if (raw == null) return null;
+  final m = RegExp(r'(\d{1,3})\s*[:：]\s*([0-5]?\d)\s*[:：]\s*([0-5]?\d)').firstMatch(raw.trim());
+  if (m == null) return null;
+  final h = int.tryParse(m.group(1)!) ?? 0;
+  final min = int.tryParse(m.group(2)!) ?? 0;
+  final sec = int.tryParse(m.group(3)!) ?? 0;
+  final total = h * 3600 + min * 60 + sec;
+  return total > 0 ? Duration(seconds: total) : null;
+}
+
+String formatHmsDuration(Duration d) {
+  final total = d.inSeconds < 0 ? 0 : d.inSeconds;
+  final h = total ~/ 3600;
+  final m = (total % 3600) ~/ 60;
+  final s = total % 60;
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${two(h)}:${two(m)}:${two(s)}';
+}
+
 String chineseTaskName(String taskId) => taskLabels[taskId]?['name'] ?? taskId;
 
 String chineseTaskGroup(String taskId) => taskLabels[taskId]?['group'] ?? '其他';
@@ -125,6 +146,9 @@ class TaskScheduleConfig {
   String failureInterval; // DD HH:MM:SS
   String serverUpdate; // HH:MM:SS or empty
   int maxActions;
+  String scheduleHint;
+  String lastSyncedRunId;
+  bool customServerUpdate;
 
   TaskScheduleConfig({
     required this.taskId,
@@ -135,6 +159,9 @@ class TaskScheduleConfig {
     this.failureInterval = '00 00:30:00',
     this.serverUpdate = '',
     this.maxActions = 20,
+    this.scheduleHint = '',
+    this.lastSyncedRunId = '',
+    this.customServerUpdate = false,
   });
 
   TaskScheduleConfig copy() => TaskScheduleConfig(
@@ -146,6 +173,9 @@ class TaskScheduleConfig {
         failureInterval: failureInterval,
         serverUpdate: serverUpdate,
         maxActions: maxActions,
+        scheduleHint: scheduleHint,
+        lastSyncedRunId: lastSyncedRunId,
+        customServerUpdate: customServerUpdate,
       );
 
   Map<String, dynamic> toJson() => {
@@ -156,10 +186,18 @@ class TaskScheduleConfig {
         'failure_interval': failureInterval,
         'server_update': serverUpdate,
         'max_actions': maxActions,
+        if (scheduleHint.isNotEmpty) 'schedule_hint': scheduleHint,
+        if (lastSyncedRunId.isNotEmpty) 'last_synced_run_id': lastSyncedRunId,
+        if (customServerUpdate) 'custom_server_update': true,
       };
 
   factory TaskScheduleConfig.fromJson(String taskId, Map<String, dynamic> json, {DateTime? now}) {
     final defaults = TaskScheduleConfig.defaultFor(taskId, now: now);
+    final rawSrvUpdate = '${json['server_update'] ?? defaults.serverUpdate}';
+    final isCustomSrv = json['custom_server_update'] == true;
+    // 旧版 KekkaiActivation 默认写死了 08:00:00，迁移为按结界卡实际时长动态排程（仅保留用户手动设定的固定时间）
+    final resolvedSrvUpdate =
+        (taskId == 'KekkaiActivation' && rawSrvUpdate == '08:00:00' && !isCustomSrv) ? '' : rawSrvUpdate;
     return TaskScheduleConfig(
       taskId: taskId,
       enabled: json['enabled'] == true,
@@ -167,8 +205,11 @@ class TaskScheduleConfig {
       priority: (json['priority'] as num?)?.toInt().clamp(0, 15) ?? defaults.priority,
       successInterval: '${json['success_interval'] ?? defaults.successInterval}',
       failureInterval: '${json['failure_interval'] ?? defaults.failureInterval}',
-      serverUpdate: '${json['server_update'] ?? defaults.serverUpdate}',
+      serverUpdate: resolvedSrvUpdate,
       maxActions: (json['max_actions'] as num?)?.toInt().clamp(5, 200) ?? defaults.maxActions,
+      scheduleHint: '${json['schedule_hint'] ?? ''}',
+      lastSyncedRunId: '${json['last_synced_run_id'] ?? ''}',
+      customServerUpdate: isCustomSrv,
     );
   }
 
@@ -182,7 +223,7 @@ class TaskScheduleConfig {
 
     final (bool enabled, int prio, String interval, DateTime next, String srvUpdate) = switch (taskId) {
       'KekkaiUtilize' => (defaultProfile, 2, '00 06:00:00', base.add(const Duration(minutes: 30)), ''),
-      'KekkaiActivation' => (defaultProfile, 2, '01 00:00:00', atTodayOrTomorrow(8, 5), '08:00:00'),
+      'KekkaiActivation' => (defaultProfile, 2, '01 00:00:00', base.add(const Duration(minutes: 35)), ''),
       'DemonEncounter' => (defaultProfile, 2, '01 00:00:00', atTodayOrTomorrow(17, 30), '17:30:00'),
       'Hunt' => (defaultProfile, 3, '01 00:00:00', atTodayOrTomorrow(19, 5), '19:00:00'),
       'DailyTrifles' => (defaultProfile, 4, '01 00:00:00', atTodayOrTomorrow(8, 0), '08:00:00'),
@@ -394,6 +435,7 @@ class OasxTaskRowData {
   final DateTime? nextRun;
   final int priority;
   final String subtitle;
+  final String dynamicHint;
 
   const OasxTaskRowData({
     required this.taskId,
@@ -403,6 +445,7 @@ class OasxTaskRowData {
     this.nextRun,
     this.priority = 5,
     this.subtitle = '',
+    this.dynamicHint = '',
   });
 }
 
@@ -450,6 +493,22 @@ class OasxOverviewSnapshot {
   });
 }
 
+class ScheduledRunRecord {
+  final String profileName;
+  final String taskId;
+  final String runId;
+  final DateTime startedAt;
+  final bool oneShot;
+
+  const ScheduledRunRecord({
+    required this.profileName,
+    required this.taskId,
+    required this.runId,
+    required this.startedAt,
+    this.oneShot = false,
+  });
+}
+
 /// Shared OASX-style scheduler controller for both the top status strip and the `流程与定时` workbench.
 class OasxSchedulerController extends ChangeNotifier {
   final File? storageFile;
@@ -459,8 +518,17 @@ class OasxSchedulerController extends ChangeNotifier {
   final List<TimerEntryModel> timers = <TimerEntryModel>[];
   final Set<String> deletedFlowIds = <String>{};
   final Set<String> deletedTimerIds = <String>{};
+  final Set<String> appliedDynamicRunIds = <String>{};
+  final Map<String, ScheduledRunRecord> activeDispatches = <String, ScheduledRunRecord>{};
+  final Map<String, String> priorityJumpTask = <String, String>{};
+  final Map<String, DateTime> retryCooldownUntil = <String, DateTime>{};
+  final Map<String, String> lastDispatchNotice = <String, String>{};
+  final Set<String> _firedTimerKeys = <String>{};
   bool loadedFromDisk = false;
   Future<void> _writeChain = Future.value();
+
+  bool get hasAnyActiveSchedulePower => profiles.values.any((p) => p.powerEnabled);
+  bool get hasAnyPowerEnabled => hasAnyActiveSchedulePower || activeDispatches.isNotEmpty;
 
   OasxSchedulerController({this.storageFile}) {
     _initDefaults();
@@ -537,7 +605,10 @@ class OasxSchedulerController extends ChangeNotifier {
           profiles.clear();
           rawProfiles.forEach((k, v) {
             if (v is Map) {
-              profiles['$k'] = ScriptProfileSchedule.fromJson(Map<String, dynamic>.from(v));
+              final prof = ScriptProfileSchedule.fromJson(Map<String, dynamic>.from(v));
+              // Safety gate: never auto-execute tasks on fresh app startup.
+              prof.powerEnabled = false;
+              profiles['$k'] = prof;
             }
           });
         }
@@ -573,6 +644,12 @@ class OasxSchedulerController extends ChangeNotifier {
             ..clear()
             ..addAll(rawDeletedTimers.map((e) => '$e').where((s) => s.isNotEmpty));
         }
+        final rawAppliedRuns = decoded['applied_dynamic_run_ids'] as List?;
+        if (rawAppliedRuns != null) {
+          appliedDynamicRunIds
+            ..clear()
+            ..addAll(rawAppliedRuns.map((e) => '$e').where((s) => s.isNotEmpty));
+        }
       }
     } catch (_) {
       // Keep clean in-memory defaults if file is missing or malformed.
@@ -584,6 +661,8 @@ class OasxSchedulerController extends ChangeNotifier {
   Future<void> persist() {
     final file = storageFile;
     if (file == null) return Future.value();
+    final appliedList = appliedDynamicRunIds.toList();
+    final trimmedApplied = appliedList.length > 200 ? appliedList.sublist(appliedList.length - 200) : appliedList;
     final payload = const JsonEncoder.withIndent('  ').convert({
       'version': 1,
       'active_profile': activeProfile,
@@ -592,6 +671,7 @@ class OasxSchedulerController extends ChangeNotifier {
       'timers': [for (final t in timers) t.toJson()],
       'deleted_flow_ids': deletedFlowIds.toList(),
       'deleted_timer_ids': deletedTimerIds.toList(),
+      'applied_dynamic_run_ids': trimmedApplied,
     });
     _writeChain = _writeChain.catchError((Object _) {}).then((_) async {
       await file.parent.create(recursive: true);
@@ -606,10 +686,6 @@ class OasxSchedulerController extends ChangeNotifier {
   void mergeRemoteData({Map<String, dynamic>? nativeSchedules, Map<String, dynamic>? automation}) {
     var changed = false;
     if (nativeSchedules != null && nativeSchedules.isNotEmpty) {
-      if (nativeSchedules['enabled'] is bool && !loadedFromDisk && currentProfileOrNull != null) {
-        currentProfileOrNull!.powerEnabled = nativeSchedules['enabled'] as bool;
-        changed = true;
-      }
       for (final raw in nativeSchedules['flows'] as List? ?? const []) {
         if (raw is Map) {
           final id = '${raw['id'] ?? ''}';
@@ -641,6 +717,41 @@ class OasxSchedulerController extends ChangeNotifier {
           }
         }
       }
+      final dynNextRuns = nativeSchedules['dynamic_next_runs'] as Map?;
+      if (dynNextRuns != null) {
+        dynNextRuns.forEach((profKey, taskMap) {
+          final profName = '$profKey'.trim();
+          final p = profiles[profName];
+          if (p == null || taskMap is! Map) return;
+          taskMap.forEach((taskKey, entry) {
+            final tid = '$taskKey'.trim();
+            if (tid != 'KekkaiActivation' && tid != 'KekkaiUtilize') return;
+            if (entry is! Map) return;
+            final sig = '${entry['run_id'] ?? entry['updated'] ?? ''}';
+            final applyKey = '$profName:$tid:$sig';
+            if (sig.isNotEmpty && appliedDynamicRunIds.contains(applyKey)) return;
+            final nextDt = tryParseOasxDateTime('${entry['next_run'] ?? ''}');
+            if (nextDt == null) return;
+            final cfg = p.configFor(tid);
+            cfg.nextRun = nextDt;
+            if (tid == 'KekkaiActivation' && !cfg.customServerUpdate) {
+              cfg.serverUpdate = '';
+            }
+            cfg.scheduleHint = _buildDynamicHint(
+              tid,
+              remainingText: '${entry['remaining_text'] ?? ''}',
+              source: '${entry['source'] ?? ''}',
+              bestCardType: '${entry['ku_best_card_type'] ?? ''}',
+              bestCardValue: (entry['ku_best_card_value'] as num?)?.toInt(),
+            );
+            if (sig.isNotEmpty) {
+              cfg.lastSyncedRunId = sig;
+              appliedDynamicRunIds.add(applyKey);
+            }
+            changed = true;
+          });
+        });
+      }
     }
     if (automation != null) {
       for (final raw in automation['workflows'] as List? ?? const []) {
@@ -663,6 +774,132 @@ class OasxSchedulerController extends ChangeNotifier {
       }
     }
     if (changed) notifyListeners();
+  }
+
+  static String _buildDynamicHint(
+    String taskId, {
+    String remainingText = '',
+    String source = '',
+    String bestCardType = '',
+    int? bestCardValue,
+  }) {
+    final cleanRem = remainingText.trim();
+    if (taskId == 'KekkaiActivation') {
+      return cleanRem.isNotEmpty ? '按结界卡剩余 $cleanRem 自动排程' : '按结界卡时长动态排程';
+    }
+    if (taskId == 'KekkaiUtilize') {
+      if (source == 'foster_retry_10m') {
+        return '暂未蹭到理想卡 · 10分钟后重试';
+      }
+      final cardInfo = (bestCardType.isNotEmpty && bestCardValue != null && bestCardValue > 0)
+          ? '（最优$bestCardType $bestCardValue）'
+          : '';
+      if (cleanRem.isNotEmpty) {
+        return '每6小时 · 寄养剩余 $cleanRem$cardInfo';
+      }
+      return '每6小时 · 寄养完成自动顺延$cardInfo';
+    }
+    return '';
+  }
+
+  /// Syncs dynamic `nextRun` for `KekkaiActivation` (by realm card duration) and `KekkaiUtilize` (6h foster timer)
+  /// from finished run receipts reported by the control server.
+  bool syncFromRunReceipts(Iterable<Map<String, dynamic>> runs, {DateTime? now}) {
+    var changed = false;
+    for (final r in runs) {
+      final tid = '${r['task'] ?? ''}'.trim();
+      if (tid != 'KekkaiActivation' && tid != 'KekkaiUtilize') continue;
+      final st = '${r['status'] ?? ''}'.trim();
+      if (st != 'finished' && st != 'done') continue;
+      final runId = '${r['id'] ?? ''}'.trim();
+      if (runId.isEmpty) continue;
+      final profName = '${r['config'] ?? 'tomoe1'}'.trim();
+      final p = profiles[profName] ?? (profName == 'tomoe1' ? currentProfileOrNull : null);
+      if (p == null) continue;
+      final applyKey = '${p.name}:$tid:$runId';
+      final cfg = p.configFor(tid, now: now);
+      if (cfg.lastSyncedRunId == runId || appliedDynamicRunIds.contains(applyKey)) continue;
+
+      final stats = r['stats'] is Map ? Map<String, dynamic>.from(r['stats'] as Map) : const <String, dynamic>{};
+      final finishedEpoch = (r['finished'] as num?)?.toDouble();
+      final refTime = finishedEpoch != null
+          ? DateTime.fromMillisecondsSinceEpoch((finishedEpoch * 1000).round())
+          : (now ?? DateTime.now());
+
+      Duration? remDur;
+      String remText = '';
+      String source = '${stats['next_run_source'] ?? ''}'.trim();
+      if (tid == 'KekkaiActivation') {
+        final sec = (stats['ka_card_res_seconds'] as num?)?.toInt() ??
+            (stats['next_run_seconds'] as num?)?.toInt();
+        if (sec != null && sec > 0) {
+          remDur = Duration(seconds: sec);
+          remText = '${stats['ka_card_res_time'] ?? ''}'.trim();
+          if (remText.isEmpty) remText = formatHmsDuration(remDur);
+        } else {
+          final parsed = parseHmsDuration('${stats['ka_card_res_time'] ?? ''}');
+          if (parsed != null) {
+            remDur = parsed;
+            remText = '${stats['ka_card_res_time'] ?? ''}'.trim();
+          }
+        }
+        if (source.isEmpty) source = 'card_remaining_time';
+      } else {
+        final sec = (stats['ku_res_seconds'] as num?)?.toInt() ??
+            (stats['next_run_seconds'] as num?)?.toInt();
+        if (sec != null && sec > 0) {
+          remDur = Duration(seconds: sec);
+          remText = '${stats['ku_res_time'] ?? stats['ku_foster_timer'] ?? ''}'.trim();
+          if (remText.isEmpty) remText = formatHmsDuration(remDur);
+        } else {
+          final rawTimer = '${stats['ku_res_time'] ?? stats['ku_foster_timer'] ?? ''}'.trim();
+          final parsed = parseHmsDuration(rawTimer);
+          if (parsed != null) {
+            remDur = parsed;
+            remText = rawTimer;
+          }
+        }
+        final reason = '${stats['reason'] ?? stats['ku_stop'] ?? ''}'.trim().toLowerCase();
+        if (remDur == null) {
+          if (reason == 'hung' || stats['ku_placed_verified'] == true) {
+            remDur = const Duration(hours: 6);
+            remText = '06:00:00';
+            if (source.isEmpty) source = 'foster_default_6h';
+          } else if (const ['utilize_failed', 'no_cards', 'enter_failed'].contains(reason)) {
+            remDur = const Duration(minutes: 10);
+            remText = '00:10:00';
+            if (source.isEmpty) source = 'foster_retry_10m';
+          }
+        }
+        if (source.isEmpty) source = 'foster_res_time';
+      }
+
+      DateTime? target = tryParseOasxDateTime('${stats['recommended_next_run'] ?? ''}');
+      if (target == null && remDur != null) {
+        target = refTime.add(remDur);
+      }
+      if (target == null) continue;
+
+      cfg.nextRun = target;
+      if (tid == 'KekkaiActivation' && !cfg.customServerUpdate) {
+        cfg.serverUpdate = '';
+      }
+      cfg.scheduleHint = _buildDynamicHint(
+        tid,
+        remainingText: remText,
+        source: source,
+        bestCardType: '${stats['ku_best_card_type'] ?? ''}',
+        bestCardValue: (stats['ku_best_card_value'] as num?)?.toInt(),
+      );
+      cfg.lastSyncedRunId = runId;
+      appliedDynamicRunIds.add(applyKey);
+      changed = true;
+    }
+    if (changed) {
+      unawaited(persist());
+      notifyListeners();
+    }
+    return changed;
   }
 
   void ensureCatalogTasks(Iterable<Map<String, dynamic>> catalog) {
@@ -737,6 +974,22 @@ class OasxSchedulerController extends ChangeNotifier {
       if (activeProfile == oldName) {
         activeProfile = trimmed;
       }
+      final activeRec = activeDispatches.remove(oldName);
+      if (activeRec != null) {
+        activeDispatches[trimmed] = ScheduledRunRecord(
+          profileName: trimmed,
+          taskId: activeRec.taskId,
+          runId: activeRec.runId,
+          startedAt: activeRec.startedAt,
+          oneShot: activeRec.oneShot,
+        );
+      }
+      final jump = priorityJumpTask.remove(oldName);
+      if (jump != null) priorityJumpTask[trimmed] = jump;
+      final cd = retryCooldownUntil.remove(oldName);
+      if (cd != null) retryCooldownUntil[trimmed] = cd;
+      final note = lastDispatchNotice.remove(oldName);
+      if (note != null) lastDispatchNotice[trimmed] = note;
       for (final f in flows) {
         if (f.profiles.contains(oldName)) {
           f.profiles = [for (final p in f.profiles) p == oldName ? trimmed : p];
@@ -751,6 +1004,10 @@ class OasxSchedulerController extends ChangeNotifier {
   bool deleteProfile(String name) {
     if (!profiles.containsKey(name)) return false;
     profiles.remove(name);
+    activeDispatches.remove(name);
+    priorityJumpTask.remove(name);
+    retryCooldownUntil.remove(name);
+    lastDispatchNotice.remove(name);
     for (final f in flows) {
       if (f.profiles.contains(name)) {
         f.profiles = f.profiles.where((p) => p != name).toList();
@@ -768,8 +1025,32 @@ class OasxSchedulerController extends ChangeNotifier {
     final p = profiles[profileName];
     if (p == null) return;
     p.powerEnabled = enabled;
+    retryCooldownUntil.remove(profileName);
+    if (!enabled) {
+      priorityJumpTask.remove(profileName);
+    }
     unawaited(persist());
     notifyListeners();
+  }
+
+  void stopAllPower() {
+    var changed = false;
+    for (final p in profiles.values) {
+      if (p.powerEnabled) {
+        p.powerEnabled = false;
+        changed = true;
+      }
+    }
+    if (activeDispatches.isNotEmpty || priorityJumpTask.isNotEmpty || retryCooldownUntil.isNotEmpty) {
+      activeDispatches.clear();
+      priorityJumpTask.clear();
+      retryCooldownUntil.clear();
+      changed = true;
+    }
+    if (changed) {
+      unawaited(persist());
+      notifyListeners();
+    }
   }
 
   void setScheduleRule(String rule) {
@@ -802,35 +1083,41 @@ class OasxSchedulerController extends ChangeNotifier {
   void updateTaskConfig(String taskId, TaskScheduleConfig updated) {
     final p = currentProfileOrNull;
     if (p == null) return;
-    p.tasks[taskId] = updated.copy();
+    final copy = updated.copy();
+    copy.customServerUpdate = copy.serverUpdate.trim().isNotEmpty;
+    p.tasks[taskId] = copy;
     unawaited(persist());
     notifyListeners();
   }
 
   /// OASX ⚡ 立即执行: enables the task and sets `nextRun` to `now` so it enters `队列中`.
-  void quickRunTask(String taskId, {DateTime? now}) {
-    final p = currentProfileOrNull;
+  void quickRunTask(String taskId, {String? profileName, DateTime? now}) {
+    final p = (profileName != null ? profiles[profileName] : null) ?? currentProfileOrNull;
     if (p == null) return;
-    final cfg = p.configFor(taskId, now: now);
+    final ref = now ?? DateTime.now();
+    final cfg = p.configFor(taskId, now: ref);
     cfg.enabled = true;
-    cfg.nextRun = now ?? DateTime.now();
+    cfg.nextRun = ref.subtract(const Duration(seconds: 1));
     unawaited(persist());
     notifyListeners();
   }
 
   /// OASX 🕒 立即等待: advances `nextRun` by the task's `successInterval` / `serverUpdate`.
-  void quickWaitTask(String taskId, {DateTime? now}) {
-    final p = currentProfileOrNull;
+  void quickWaitTask(String taskId, {String? profileName, DateTime? now}) {
+    final p = (profileName != null ? profiles[profileName] : null) ?? currentProfileOrNull;
     if (p == null) return;
     final cfg = p.configFor(taskId, now: now);
     cfg.enabled = true;
     cfg.nextRun = cfg.computeNextWaitTime(from: now);
+    if (priorityJumpTask[p.name] == taskId) {
+      priorityJumpTask.remove(p.name);
+    }
     unawaited(persist());
     notifyListeners();
   }
 
-  void setTaskNextRun(String taskId, DateTime nextRun) {
-    final p = currentProfileOrNull;
+  void setTaskNextRun(String taskId, DateTime nextRun, {String? profileName}) {
+    final p = (profileName != null ? profiles[profileName] : null) ?? currentProfileOrNull;
     if (p == null) return;
     final cfg = p.configFor(taskId);
     cfg.nextRun = nextRun;
@@ -838,37 +1125,37 @@ class OasxSchedulerController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// OASX 全部立即执行: pulls all enabled tasks in the active profile into `队列中` (now).
-  int bulkQuickRunAll({DateTime? now}) {
-    final p = currentProfileOrNull;
+  /// Pulls all enabled executable tasks in the profile immediately into `队列中` (`nextRun <= now`).
+  int bulkQuickRunAll({String? profileName, DateTime? now}) {
+    final p = (profileName != null ? profiles[profileName] : null) ?? currentProfileOrNull;
     if (p == null) return 0;
     final base = now ?? DateTime.now();
-    var count = 0;
-    for (final cfg in p.tasks.values) {
-      if (cfg.enabled) {
-        cfg.nextRun = base.add(Duration(seconds: count));
-        count++;
-      }
+    final enabledConfigs = p.tasks.values
+        .where((cfg) => cfg.enabled && cfg.taskId != 'Script' && cfg.taskId != 'GlobalGame')
+        .toList();
+    if (enabledConfigs.isEmpty) return 0;
+    final total = enabledConfigs.length;
+    for (var i = 0; i < total; i++) {
+      enabledConfigs[i].nextRun = base.subtract(Duration(seconds: total - i));
     }
-    if (count > 0) {
-      unawaited(persist());
-      notifyListeners();
-    }
-    return count;
+    unawaited(persist());
+    notifyListeners();
+    return total;
   }
 
   /// OASX 全部立即等待: pushes all currently due enabled tasks to their next waiting cycle.
-  int bulkQuickWaitAll({DateTime? now}) {
-    final p = currentProfileOrNull;
+  int bulkQuickWaitAll({String? profileName, DateTime? now}) {
+    final p = (profileName != null ? profiles[profileName] : null) ?? currentProfileOrNull;
     if (p == null) return 0;
     final base = now ?? DateTime.now();
     var count = 0;
     for (final cfg in p.tasks.values) {
-      if (cfg.enabled && !cfg.nextRun.isAfter(base)) {
+      if (cfg.enabled && cfg.taskId != 'Script' && cfg.taskId != 'GlobalGame' && !cfg.nextRun.isAfter(base)) {
         cfg.nextRun = cfg.computeNextWaitTime(from: base);
         count++;
       }
     }
+    priorityJumpTask.remove(p.name);
     if (count > 0) {
       unawaited(persist());
       notifyListeners();
@@ -884,22 +1171,221 @@ class OasxSchedulerController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Applies a flow preset into the active profile's OASX queue in order.
-  bool applyFlowToProfile(FlowPresetModel flow, {bool runNow = true, DateTime? now}) {
-    final p = currentProfileOrNull;
+  /// Applies a flow preset into the profile's OASX queue in strict step order (`nextRun <= now`).
+  bool applyFlowToProfile(FlowPresetModel flow, {String? profileName, bool runNow = true, DateTime? now}) {
+    final p = (profileName != null ? profiles[profileName] : null) ?? currentProfileOrNull;
     if (p == null) return false;
     final base = now ?? DateTime.now();
-    for (var i = 0; i < flow.tasks.length; i++) {
-      final id = flow.tasks[i];
+    final executable = flow.tasks.where((id) => id != 'Script' && id != 'GlobalGame').toList();
+    final total = executable.length;
+    for (var i = 0; i < total; i++) {
+      final id = executable[i];
       final cfg = p.configFor(id, now: base);
       cfg.enabled = true;
       if (runNow) {
-        cfg.nextRun = base.add(Duration(seconds: i));
+        cfg.nextRun = base.subtract(Duration(seconds: total - i));
       }
     }
     unawaited(persist());
     notifyListeners();
     return true;
+  }
+
+  void recordDispatchedRun(
+    String profileName,
+    String taskId,
+    String runId, {
+    bool oneShot = false,
+    DateTime? now,
+  }) {
+    activeDispatches[profileName] = ScheduledRunRecord(
+      profileName: profileName,
+      taskId: taskId,
+      runId: runId,
+      startedAt: now ?? DateTime.now(),
+      oneShot: oneShot,
+    );
+    if (priorityJumpTask[profileName] == taskId) {
+      priorityJumpTask.remove(profileName);
+    }
+    retryCooldownUntil.remove(profileName);
+    lastDispatchNotice[profileName] = '正在执行：${chineseTaskName(taskId)}';
+    notifyListeners();
+  }
+
+  void clearActiveDispatch(String profileName, {String? notice}) {
+    final removed = activeDispatches.remove(profileName) != null;
+    final removedJump = priorityJumpTask.remove(profileName) != null;
+    if (notice != null) {
+      lastDispatchNotice[profileName] = notice;
+    }
+    if (removed || removedJump || notice != null) {
+      notifyListeners();
+    }
+  }
+
+  void queuePriorityJump(String profileName, String taskId) {
+    priorityJumpTask[profileName] = taskId;
+    lastDispatchNotice[profileName] = '已插队：${chineseTaskName(taskId)}（当前任务完成后优先执行）';
+    notifyListeners();
+  }
+
+  void setDispatchCooldown(String profileName, Duration duration, {String? notice, DateTime? now}) {
+    retryCooldownUntil[profileName] = (now ?? DateTime.now()).add(duration);
+    if (notice != null && notice.isNotEmpty) {
+      lastDispatchNotice[profileName] = notice;
+    }
+    notifyListeners();
+  }
+
+  bool isInCooldown(String profileName, {DateTime? now}) {
+    final until = retryCooldownUntil[profileName];
+    if (until == null) return false;
+    return until.isAfter(now ?? DateTime.now());
+  }
+
+  /// Reconciles tracked scheduler-dispatched runs with live backend run statuses.
+  /// Automatically advances `nextRun` on completion/error and pauses power if stopped.
+  List<String> reconcileWithRuns(Iterable<Map<String, dynamic>> runs, {DateTime? now}) {
+    final ref = now ?? DateTime.now();
+    syncFromRunReceipts(runs, now: ref);
+
+    final byId = <String, Map<String, dynamic>>{};
+    for (final r in runs) {
+      final rid = '${r['id'] ?? ''}'.trim();
+      if (rid.isNotEmpty) byId[rid] = r;
+    }
+
+    final settledProfiles = <String>[];
+    var changed = false;
+    for (final entry in activeDispatches.entries.toList()) {
+      final prof = entry.key;
+      final tracked = entry.value;
+      final r = tracked.runId.isEmpty ? null : byId[tracked.runId];
+      if (r == null) {
+        if (ref.difference(tracked.startedAt) > const Duration(seconds: 25)) {
+          activeDispatches.remove(prof);
+          final p = profiles[prof];
+          if (p != null && p.powerEnabled) {
+            p.powerEnabled = false;
+          }
+          lastDispatchNotice[prof] = '运行状态已重置，调度已安全暂停';
+          settledProfiles.add(prof);
+          changed = true;
+        }
+        continue;
+      }
+      final st = '${r['status'] ?? ''}'.trim().toLowerCase();
+      if (st == 'running' || st == 'stopping') continue;
+
+      activeDispatches.remove(prof);
+      settledProfiles.add(prof);
+      changed = true;
+
+      final p = profiles[prof];
+      if (p == null) continue;
+      final cfg = p.configFor(tracked.taskId, now: ref);
+      if (st == 'done' || st == 'finished') {
+        final hasFreshDynamic = cfg.lastSyncedRunId == tracked.runId && cfg.nextRun.isAfter(ref);
+        if (!hasFreshDynamic) {
+          cfg.nextRun = cfg.computeNextWaitTime(from: ref);
+        }
+        lastDispatchNotice[prof] =
+            '${chineseTaskName(tracked.taskId)} 已完成，下次 ${formatOasxShortNextTime(cfg.nextRun, now: ref)}';
+      } else if (st == 'stopped') {
+        p.powerEnabled = false;
+        priorityJumpTask.remove(prof);
+        lastDispatchNotice[prof] = '${chineseTaskName(tracked.taskId)} 已停止，自动调度已暂停';
+      } else {
+        cfg.nextRun = ref.add(parseOasxTimeDelta(cfg.failureInterval, fallback: const Duration(minutes: 30)));
+        lastDispatchNotice[prof] = '${chineseTaskName(tracked.taskId)} 执行异常，已推迟等待重试';
+      }
+    }
+
+    if (changed) {
+      unawaited(persist());
+      notifyListeners();
+    }
+    return settledProfiles;
+  }
+
+  /// Checks enabled daily timers and queues linked flows for profiles whose scheduler power is ON.
+  List<String> evaluateDueTimers({DateTime? now}) {
+    final ref = now ?? DateTime.now();
+    String two(int n) => n.toString().padLeft(2, '0');
+    final hhmmNow = '${two(ref.hour)}:${two(ref.minute)}';
+    final dayKey = '${ref.year}-${two(ref.month)}-${two(ref.day)}';
+    final triggered = <String>[];
+
+    for (final t in timers) {
+      if (!t.enabled || t.hhmm != hhmmNow) continue;
+      final fireKey = '$dayKey:${t.id}:${t.hhmm}';
+      if (_firedTimerKeys.contains(fireKey)) continue;
+      final flow = flows.where((f) => f.id == t.flowId).firstOrNull;
+      if (flow == null || flow.tasks.isEmpty) continue;
+
+      final candidates = flow.profiles.isNotEmpty
+          ? flow.profiles
+          : (activeProfile.isNotEmpty ? [activeProfile] : const <String>[]);
+      final armedTargets = candidates
+          .where((prof) => profiles[prof]?.powerEnabled == true)
+          .toList();
+      if (armedTargets.isEmpty) continue;
+
+      for (final prof in armedTargets) {
+        applyFlowToProfile(flow, profileName: prof, runNow: true, now: ref);
+        lastDispatchNotice[prof] = '定时「${t.name}」已触发，排入「${flow.name}」';
+      }
+      _firedTimerKeys.add(fireKey);
+      triggered.add(t.id);
+    }
+    if (triggered.isNotEmpty) {
+      notifyListeners();
+    }
+    return triggered;
+  }
+
+  /// Picks the next due supported task for an active (powered-on) profile.
+  TaskScheduleConfig? pickNextDueTask(
+    String profileName, {
+    Map<String, dynamic>? status,
+    Map<String, dynamic>? currentGoal,
+    Map<String, Map<String, dynamic>>? windowGoals,
+    Map<String, dynamic>? loop,
+    bool Function(String taskId)? isSupported,
+    DateTime? now,
+  }) {
+    final ref = now ?? DateTime.now();
+    final p = profiles[profileName];
+    if (p == null || !p.powerEnabled) return null;
+    if (activeDispatches.containsKey(profileName)) return null;
+    if (isInCooldown(profileName, now: ref)) return null;
+
+    final snap = snapshotFor(
+      profileName: profileName,
+      status: status,
+      currentGoal: currentGoal,
+      windowGoals: windowGoals,
+      loop: loop,
+      now: ref,
+    );
+    if (snap.runningTask != null) return null;
+
+    final jumpId = priorityJumpTask[profileName];
+    if (jumpId != null &&
+        jumpId.isNotEmpty &&
+        jumpId != 'Script' &&
+        jumpId != 'GlobalGame' &&
+        (isSupported == null || isSupported(jumpId))) {
+      return p.configFor(jumpId, now: ref);
+    }
+
+    for (final row in snap.pendingTasks) {
+      if (row.taskId == 'Script' || row.taskId == 'GlobalGame') continue;
+      if (isSupported != null && !isSupported(row.taskId)) continue;
+      return p.configFor(row.taskId, now: ref);
+    }
+    return null;
   }
 
   void upsertFlow(FlowPresetModel flow) {
@@ -1036,6 +1522,7 @@ class OasxSchedulerController extends ChangeNotifier {
     String? profileName,
     Map<String, dynamic>? status,
     Map<String, dynamic>? currentGoal,
+    Map<String, Map<String, dynamic>>? windowGoals,
     Map<String, dynamic>? loop,
     DateTime? now,
   }) {
@@ -1076,11 +1563,29 @@ class OasxSchedulerController extends ChangeNotifier {
         break;
       }
     }
-    final goalSteps = (currentGoal?['steps'] as List? ?? const []).map((e) => '$e').toList();
-    final goalIdx = (currentGoal?['index'] as num?)?.toInt() ?? 0;
-    final goalState = '${currentGoal?['state'] ?? ''}';
+    if (running == null) {
+      final tracked = activeDispatches[p.name];
+      if (tracked != null) {
+        running = OasxTaskRowData(
+          taskId: tracked.taskId,
+          chineseName: chineseTaskName(tracked.taskId),
+          group: chineseTaskGroup(tracked.taskId),
+          bucket: OasxBucketType.running,
+          subtitle: '调度器已派发 · 正在启动…',
+        );
+      }
+    }
+    final profileGoal = windowGoals?[p.name] ??
+        ((currentGoal != null &&
+                ('${currentGoal['config'] ?? 'tomoe1'}' == p.name ||
+                    (isPrimary && '${currentGoal['config'] ?? ''}'.isEmpty)))
+            ? currentGoal
+            : null);
+    final goalSteps = (profileGoal?['steps'] as List? ?? const []).map((e) => '$e').toList();
+    final goalIdx = (profileGoal?['index'] as num?)?.toInt() ?? 0;
+    final goalState = '${profileGoal?['state'] ?? ''}';
     if (running == null &&
-        isPrimary &&
+        profileGoal != null &&
         const ['running', 'dispatching', 'pausing'].contains(goalState) &&
         goalIdx >= 0 &&
         goalIdx < goalSteps.length) {
@@ -1093,7 +1598,7 @@ class OasxSchedulerController extends ChangeNotifier {
         subtitle: '目标执行中 (${goalIdx + 1}/${goalSteps.length})',
       );
     }
-    if (running == null && isPrimary && '${loop?['state'] ?? ''}' == 'running') {
+    if (running == null && p.name == 'tomoe1' && '${loop?['state'] ?? ''}' == 'running') {
       running = const OasxTaskRowData(
         taskId: 'RyouToppa',
         chineseName: '结界突破循环',
@@ -1108,6 +1613,7 @@ class OasxSchedulerController extends ChangeNotifier {
     final rawWaiting = <TaskScheduleConfig>[];
     for (final cfg in p.tasks.values) {
       if (!cfg.enabled) continue;
+      if (cfg.taskId == 'Script' || cfg.taskId == 'GlobalGame') continue;
       if (running != null && cfg.taskId == running.taskId) continue;
       if (!cfg.nextRun.isAfter(ref)) {
         rawPending.add(cfg);
@@ -1116,6 +1622,14 @@ class OasxSchedulerController extends ChangeNotifier {
       }
     }
     final sortedPending = _sortPending(rawPending, p.scheduleRule);
+    final jumpId = priorityJumpTask[p.name];
+    if (jumpId != null && jumpId.isNotEmpty) {
+      final jumpIdx = sortedPending.indexWhere((c) => c.taskId == jumpId);
+      if (jumpIdx > 0) {
+        final item = sortedPending.removeAt(jumpIdx);
+        sortedPending.insert(0, item);
+      }
+    }
     rawWaiting.sort((a, b) => a.nextRun.compareTo(b.nextRun));
 
     final pendingRows = <OasxTaskRowData>[
@@ -1127,7 +1641,10 @@ class OasxSchedulerController extends ChangeNotifier {
           bucket: OasxBucketType.pending,
           nextRun: cfg.nextRun,
           priority: cfg.priority,
-          subtitle: '队列中 · 优先级 ${cfg.priority} · 计划 ${formatOasxDateTime(cfg.nextRun)}',
+          subtitle: jumpId == cfg.taskId
+              ? '优先插队 · 当前任务结束后立即执行'
+              : '队列中 · 优先级 ${cfg.priority} · 计划 ${formatOasxDateTime(cfg.nextRun)}',
+          dynamicHint: jumpId == cfg.taskId ? '已设为下一项优先执行' : cfg.scheduleHint,
         ),
     ];
 
@@ -1141,6 +1658,7 @@ class OasxSchedulerController extends ChangeNotifier {
           nextRun: cfg.nextRun,
           priority: cfg.priority,
           subtitle: formatOasxDateTime(cfg.nextRun),
+          dynamicHint: cfg.scheduleHint,
         ),
     ];
 
@@ -1174,16 +1692,16 @@ class OasxSchedulerController extends ChangeNotifier {
 
     String nextText = '暂无任务';
     var nextIsPending = false;
-    if (isPrimary &&
+    if (profileGoal != null &&
         const ['running', 'dispatching'].contains(goalState) &&
         goalIdx + 1 < goalSteps.length) {
       nextText = chineseTaskName(goalSteps[goalIdx + 1]);
       nextIsPending = true;
-    } else if (isPrimary && goalState == 'paused' && goalIdx < goalSteps.length) {
-      nextText = '${chineseTaskName(goalSteps[goalIdx])}（待确认）';
-      nextIsPending = true;
     } else if (pendingRows.isNotEmpty) {
       nextText = pendingRows.first.chineseName;
+      nextIsPending = true;
+    } else if (profileGoal != null && goalState == 'paused' && goalIdx < goalSteps.length) {
+      nextText = '${chineseTaskName(goalSteps[goalIdx])}（任务中心待确认）';
       nextIsPending = true;
     } else if (waitingRows.isNotEmpty) {
       final w = waitingRows.first;
@@ -1194,18 +1712,21 @@ class OasxSchedulerController extends ChangeNotifier {
     // 5. Resolve overall state badge.
     String stateLabel;
     String stateTone;
-    if (running != null) {
-      stateLabel = '运行中';
+    if (running != null && p.powerEnabled) {
+      stateLabel = '调度运行中';
       stateTone = 'running';
-    } else if (isPrimary && goalState == 'paused' && goalIdx < goalSteps.length) {
-      stateLabel = '待确认执行';
-      stateTone = 'pending';
+    } else if (running != null) {
+      stateLabel = '单次运行中';
+      stateTone = 'running';
     } else if (p.powerEnabled && pendingRows.isNotEmpty) {
       stateLabel = '队列待命 (${pendingRows.length})';
       stateTone = 'pending';
     } else if (p.powerEnabled) {
-      stateLabel = '调度运行中';
+      stateLabel = '调度待命';
       stateTone = 'active';
+    } else if (profileGoal != null && goalState == 'paused' && goalIdx < goalSteps.length) {
+      stateLabel = '待确认执行';
+      stateTone = 'pending';
     } else {
       stateLabel = '空闲';
       stateTone = 'idle';

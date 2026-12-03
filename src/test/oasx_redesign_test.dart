@@ -14,9 +14,35 @@ class _OasxMockApi extends BotApi {
     this.remoteWorkflows = const [],
   }) : super('http://127.0.0.1:22300');
   final calls = <String>[];
+  final runCalls = <Map<String, dynamic>>[];
+  final stopCalls = <Map<String, dynamic>>[];
   final List<Map<String, dynamic>> remoteFlows;
   final List<Map<String, dynamic>> remoteTimers;
   final List<Map<String, dynamic>> remoteWorkflows;
+  int _runSeq = 0;
+
+  @override
+  Future<Map<String, dynamic>> request(String path, [Map<String, dynamic>? data]) async {
+    if (path == '/game/run' && data != null) {
+      _runSeq++;
+      runCalls.add(Map<String, dynamic>.from(data));
+      return {
+        'id': 'run_mock_$_runSeq',
+        'task': data['task'],
+        'config': data['config'] ?? 'tomoe1',
+        'status': 'running',
+        'stats': {'actions': 0},
+      };
+    }
+    if (path == '/game/stop' && data != null) {
+      stopCalls.add(Map<String, dynamic>.from(data));
+      return {'stopped': ['run_mock_$_runSeq'], 'config': data['config']};
+    }
+    if (path == '/game/status') {
+      return {'runs': []};
+    }
+    return {'ok': true};
+  }
 
   @override
   Future<Map<String, dynamic>> control(String path, [Map<String, dynamic>? body]) async {
@@ -451,5 +477,293 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     scheduler.dispose();
     api.close();
+  });
+
+  test('KekkaiActivation schedules by card duration and KekkaiUtilize schedules by 6h foster timer', () {
+    final now = DateTime(2026, 12, 3, 0, 15, 0);
+    final ctrl = OasxSchedulerController();
+
+    // 1. Defaults: KekkaiActivation no longer hardcodes daily 08:00:00; KekkaiUtilize is 6h interval.
+    final kaDef = TaskScheduleConfig.defaultFor('KekkaiActivation', now: now);
+    final kuDef = TaskScheduleConfig.defaultFor('KekkaiUtilize', now: now);
+    expect(kaDef.serverUpdate, '');
+    expect(kuDef.successInterval, '00 06:00:00');
+    expect(kuDef.serverUpdate, '');
+
+    // 2. Legacy migration: persisted KekkaiActivation with default 08:00:00 clears serverUpdate automatically.
+    final migrated = TaskScheduleConfig.fromJson(
+      'KekkaiActivation',
+      {'enabled': true, 'next_run': '2026-12-03 08:00:00', 'server_update': '08:00:00'},
+      now: now,
+    );
+    expect(migrated.serverUpdate, '');
+
+    // 3. Sync from finished run receipts sets exact card remaining time (26h15m) & 6h foster timer.
+    final finishedAt = DateTime(2026, 12, 3, 1, 0, 0);
+    final finishedEpoch = finishedAt.millisecondsSinceEpoch / 1000.0;
+    final changed = ctrl.syncFromRunReceipts([
+      {
+        'id': 'run_ka_1',
+        'task': 'KekkaiActivation',
+        'config': 'tomoe1',
+        'status': 'finished',
+        'finished': finishedEpoch,
+        'stats': {
+          'ka_card_res_time': '26:15:00',
+          'ka_card_res_seconds': 26 * 3600 + 15 * 60,
+        },
+      },
+      {
+        'id': 'run_ku_1',
+        'task': 'KekkaiUtilize',
+        'config': 'tomoe1',
+        'status': 'finished',
+        'finished': finishedEpoch,
+        'stats': {
+          'ku_res_time': '5:59:59',
+          'ku_res_seconds': 5 * 3600 + 59 * 60 + 59,
+          'ku_best_card_type': '斗鱼',
+          'ku_best_card_value': 151,
+        },
+      },
+    ]);
+    expect(changed, isTrue);
+
+    final kaCfg = ctrl.profiles['tomoe1']!.configFor('KekkaiActivation');
+    final kuCfg = ctrl.profiles['tomoe1']!.configFor('KekkaiUtilize');
+    expect(kaCfg.nextRun, finishedAt.add(const Duration(hours: 26, minutes: 15)));
+    expect(kaCfg.scheduleHint, contains('26:15:00'));
+    expect(kuCfg.nextRun, finishedAt.add(const Duration(hours: 5, minutes: 59, seconds: 59)));
+    expect(kuCfg.scheduleHint, contains('每6小时'));
+    expect(kuCfg.scheduleHint, contains('斗鱼 151'));
+
+    // 4. Manual override is NOT overwritten when the same run receipt is polled again.
+    final manualNext = DateTime(2026, 12, 4, 12, 0, 0);
+    ctrl.setTaskNextRun('KekkaiActivation', manualNext);
+    final secondSync = ctrl.syncFromRunReceipts([
+      {
+        'id': 'run_ka_1',
+        'task': 'KekkaiActivation',
+        'config': 'tomoe1',
+        'status': 'finished',
+        'finished': finishedEpoch,
+        'stats': {'ka_card_res_seconds': 26 * 3600 + 15 * 60},
+      },
+    ]);
+    expect(secondSync, isFalse);
+    expect(ctrl.profiles['tomoe1']!.configFor('KekkaiActivation').nextRun, manualNext);
+
+    // 5. mergeRemoteData ingests persisted backend dynamic_next_runs across restarts.
+    ctrl.mergeRemoteData(nativeSchedules: {
+      'enabled': false,
+      'dynamic_next_runs': {
+        'tomoe2': {
+          'KekkaiActivation': {
+            'run_id': 'run_ka_remote',
+            'next_run': '2026-12-04 03:30:00',
+            'remaining_text': '18:00:00',
+            'source': 'card_remaining_time',
+          },
+        },
+      },
+    });
+    final ka2 = ctrl.profiles['tomoe2']!.configFor('KekkaiActivation');
+    expect(ka2.nextRun, DateTime(2026, 12, 4, 3, 30, 0));
+    expect(ka2.scheduleHint, contains('18:00:00'));
+
+    ctrl.dispose();
+  });
+
+  test('bulkQuickRunAll queues all enabled tasks immediately, reconcile advances queue, and restore keeps power off', () async {
+    final folder = await Directory.systemTemp.createTemp('tomoe-oasx-live-');
+    addTearDown(() => folder.delete(recursive: true));
+    final file = File('${folder.path}/oasx-scheduler.json');
+    final now = DateTime(2026, 12, 3, 10, 0, 0);
+
+    final ctrl = OasxSchedulerController(storageFile: file);
+    ctrl.selectProfile('tomoe2');
+    for (final cfg in ctrl.currentProfile.tasks.values) {
+      cfg.enabled = false;
+    }
+    for (final tid in const ['AreaBoss', 'DailyTrifles', 'WantedQuests', 'Pets', 'Delegation']) {
+      ctrl.currentProfile.configFor(tid, now: now)
+        ..enabled = true
+        ..nextRun = now.add(const Duration(hours: 2));
+    }
+
+    // All 5 enabled tasks must enter pending immediately (0 left in waiting).
+    final queued = ctrl.bulkQuickRunAll(profileName: 'tomoe2', now: now);
+    expect(queued, 5);
+    final snapAll = ctrl.snapshotFor(profileName: 'tomoe2', now: now);
+    expect(snapAll.pendingTasks.length, 5);
+    expect(snapAll.waitingTasks, isEmpty);
+
+    // Turning power on lets pickNextDueTask choose the first task in filter order.
+    ctrl.setPower('tomoe2', true);
+    final first = ctrl.pickNextDueTask('tomoe2', now: now);
+    expect(first?.taskId, 'DailyTrifles');
+
+    // Recording dispatch puts it in running; subsequent pick returns null while active.
+    ctrl.recordDispatchedRun('tomoe2', 'DailyTrifles', 'run_1', now: now);
+    expect(ctrl.pickNextDueTask('tomoe2', now: now), isNull);
+    final runningSnap = ctrl.snapshotFor(profileName: 'tomoe2', now: now);
+    expect(runningSnap.runningTask?.taskId, 'DailyTrifles');
+    expect(runningSnap.stateLabel, '调度运行中');
+
+    // When run_1 finishes, reconcile advances DailyTrifles to waiting and picks AreaBoss next!
+    final settled = ctrl.reconcileWithRuns([
+      {'id': 'run_1', 'task': 'DailyTrifles', 'config': 'tomoe2', 'status': 'done'},
+    ], now: now.add(const Duration(minutes: 1)));
+    expect(settled, ['tomoe2']);
+    expect(ctrl.profiles['tomoe2']!.configFor('DailyTrifles').nextRun.isAfter(now.add(const Duration(minutes: 1))), isTrue);
+    final second = ctrl.pickNextDueTask('tomoe2', now: now.add(const Duration(minutes: 1)));
+    expect(second?.taskId, 'AreaBoss');
+
+    // When a run ends with 'stopped', powerEnabled automatically pauses to prevent immediate replay.
+    ctrl.recordDispatchedRun('tomoe2', 'AreaBoss', 'run_2', now: now.add(const Duration(minutes: 1)));
+    ctrl.reconcileWithRuns([
+      {'id': 'run_2', 'task': 'AreaBoss', 'config': 'tomoe2', 'status': 'stopped'},
+    ], now: now.add(const Duration(minutes: 2)));
+    expect(ctrl.profiles['tomoe2']!.powerEnabled, isFalse);
+
+    // Persist with powerEnabled=true, then restore into fresh controller -> safety gate resets powerEnabled=false!
+    ctrl.setPower('tomoe2', true);
+    await ctrl.persist();
+    ctrl.dispose();
+
+    final restored = OasxSchedulerController(storageFile: file);
+    await restored.restore();
+    expect(restored.profiles['tomoe2']!.powerEnabled, isFalse);
+    restored.dispose();
+  });
+
+  testWidgets('Plans Option A executes directly on active profile without jumping to Task Center', (tester) async {
+    tester.view.physicalSize = const Size(1360, 920);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final api = _OasxMockApi();
+    final scheduler = OasxSchedulerController();
+    scheduler.selectProfile('tomoe2');
+    final future = DateTime.now().add(const Duration(hours: 2));
+    for (final cfg in scheduler.currentProfile.tasks.values) {
+      cfg.enabled = false;
+    }
+    scheduler.currentProfile.configFor('AreaBoss')
+      ..enabled = true
+      ..nextRun = future;
+    scheduler.currentProfile.configFor('DailyTrifles')
+      ..enabled = true
+      ..nextRun = future;
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Plans(
+          api: api,
+          tasks: const [
+            {'task': 'DailyTrifles', 'name': '每日琐事', 'group': '日常任务', 'supported': true},
+            {'task': 'AreaBoss', 'name': '地域鬼王', 'group': '日常任务', 'supported': true},
+          ],
+          scheduler: scheduler,
+          active: true,
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    // Legacy "派发队列至任务中心" button is completely removed.
+    expect(find.text('派发队列至任务中心'), findsNothing);
+    expect(find.text('全部立即执行'), findsOneWidget);
+    expect(find.text('启动调度'), findsOneWidget);
+
+    // Clicking "全部立即执行" queues all enabled tasks AND immediately dispatches on tomoe2 (no goals/prepare!).
+    await tester.tap(find.text('全部立即执行'));
+    await tester.pumpAndSettle();
+    expect(scheduler.profiles['tomoe2']!.powerEnabled, isTrue);
+    expect(api.calls.contains('goals/prepare'), isFalse);
+    expect(api.runCalls.length, 1);
+    expect(api.runCalls.single['task'], 'DailyTrifles');
+    expect(api.runCalls.single['config'], 'tomoe2');
+    expect(api.runCalls.single['confirm_execution'], isTrue);
+    expect(find.text('停止调度'), findsOneWidget);
+
+    // Clicking "停止调度" stops scheduler power AND requests backend stopTask on tomoe2.
+    await tester.tap(find.text('停止调度'));
+    await tester.pumpAndSettle();
+    expect(scheduler.profiles['tomoe2']!.powerEnabled, isFalse);
+    expect(api.stopCalls.length, 1);
+    expect(api.stopCalls.single['task'], 'DailyTrifles');
+    expect(api.stopCalls.single['config'], 'tomoe2');
+
+    // Per-row ⚡ executes directly without preparing a Task Center goal.
+    await tester.tap(find.byTooltip('立即执行此任务').first);
+    await tester.pumpAndSettle();
+    expect(api.calls.contains('goals/prepare'), isFalse);
+    expect(api.runCalls.length, 2);
+    expect(api.runCalls.last['config'], 'tomoe2');
+
+    await tester.pumpWidget(const SizedBox());
+    scheduler.dispose();
+    api.close();
+  });
+
+  testWidgets('Workbench Plans stays on Plans page when starting scheduler or running all tasks', (tester) async {
+    tester.view.physicalSize = const Size(1360, 920);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final folder = (await tester.runAsync(() => Directory.systemTemp.createTemp('tomoe-wb-sched-')))!;
+    final stateFile = File('${folder.path}/state.json');
+    await tester.runAsync(() => stateFile.writeAsString(jsonEncode({
+          'base': 'http://127.0.0.1:22300',
+          'background': 'minimal',
+          'character_motion': false,
+          'messages': [],
+        })));
+
+    final api = _OasxMockApi();
+    var restored = false;
+    await tester.pumpWidget(MaterialApp(
+      home: MediaQuery(
+        data: const MediaQueryData(size: Size(1360, 920), disableAnimations: true),
+        child: Workbench(
+          stateFile: stateFile,
+          apiOverride: api,
+          connectOnStart: false,
+          onHistoryRestored: () => restored = true,
+        ),
+      ),
+    ));
+    for (var i = 0; i < 40 && !restored; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+    }
+
+    await tester.tap(find.text('流程与定时'));
+    await tester.pumpAndSettle();
+    expect(find.text('派发队列至任务中心'), findsNothing);
+    expect(find.text('全部立即执行'), findsOneWidget);
+
+    await tester.tap(find.text('全部立即执行'));
+    await tester.pumpAndSettle();
+
+    // Must remain on 流程与定时 (NOT jump to 任务中心) and have dispatched directly via /game/run!
+    expect(find.text('总览（队列与等待）'), findsOneWidget);
+    expect(find.text('停止调度'), findsOneWidget);
+    expect(api.calls.contains('goals/prepare'), isFalse);
+    expect(api.runCalls.length, 1);
+    expect(api.runCalls.single['confirm_execution'], isTrue);
+
+    await tester.tap(find.text('停止调度'));
+    await tester.pumpAndSettle();
+    expect(find.text('启动调度'), findsOneWidget);
+    expect(api.stopCalls.length, 1);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    api.close();
+    await tester.runAsync(() => folder.delete(recursive: true));
   });
 }

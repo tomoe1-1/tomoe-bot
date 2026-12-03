@@ -16,6 +16,7 @@ import 'multi_window_deck.dart';
 import 'theme.dart';
 import 'boot.dart';
 import 'plans.dart';
+import 'oas_task_config_panel.dart';
 import 'oasx_scheduler.dart';
 import 'model_launcher.dart';
 import 'tech_chat_backdrop.dart';
@@ -124,6 +125,7 @@ class _WorkbenchState extends State<Workbench> {
   List<Map<String, dynamic>> emulatorInstances = [];
   Map<String, Map<String, dynamic>> windowGoals = {};
   Map<String, Map<String, dynamic>> windowDevices = {};
+  Map<String, Map<String, dynamic>> oasTaskConfigSummary = {};
   int maxConcurrentRuns = 4;
   final Set<String> selectedTargetProfiles = <String>{};
   String logFilterProfile = '';
@@ -154,6 +156,9 @@ class _WorkbenchState extends State<Workbench> {
   Timer? loopTimer;
   bool loopRefreshing = false;
   Timer? timer;
+  Timer? schedulerTimer;
+  bool _schedulerTicking = false;
+  final Set<String> _dispatchingProfiles = <String>{};
   Future<void> writes = Future.value();
   File get history => widget.stateFile ?? File('${File(Platform.resolvedExecutable).parent.path}/tomoe-bot-state.json');
 
@@ -172,6 +177,11 @@ class _WorkbenchState extends State<Workbench> {
       unawaited(refreshLoop());
       loopTimer = Timer.periodic(const Duration(seconds: 2), (_) => refreshLoop());
       timer = Timer.periodic(const Duration(seconds: 10), (_) => refresh());
+      schedulerTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+        if (oasxScheduler.hasAnyPowerEnabled) {
+          unawaited(_tickOasxScheduler());
+        }
+      });
     }
   }
 
@@ -292,6 +302,7 @@ class _WorkbenchState extends State<Workbench> {
         final remote = await api.request(Uri.parse(api.controlBase).resolve('/tomoe-ai/play-progress').toString());
         if (remote['ok'] == true || remote['depths'] is Map) prog = remote;
       } catch (_) {}
+      final activeProfForRefresh = oasxScheduler.activeProfile.trim().isEmpty ? 'tomoe1' : oasxScheduler.activeProfile.trim();
       final responses = await Future.wait([
         api.health(),
         api.request('/game/tasks'),
@@ -307,6 +318,7 @@ class _WorkbenchState extends State<Workbench> {
         api.llmConfig(),
         api.emulators(),
         api.allGoals(),
+        api.taskConfigsSummary(profile: activeProfForRefresh),
       ]);
       if (!mounted) return;
       final catalogById = <String, Map<String, dynamic>>{};
@@ -333,6 +345,13 @@ class _WorkbenchState extends State<Workbench> {
           if (v is Map) parsedDevices['$k'] = Map<String, dynamic>.from(v);
         });
       }
+      final oasSummaryResp = responses[14];
+      final parsedOasSummary = <String, Map<String, dynamic>>{};
+      if (oasSummaryResp['tasks'] is Map) {
+        (oasSummaryResp['tasks'] as Map).forEach((k, v) {
+          if (v is Map) parsedOasSummary['$k'] = Map<String, dynamic>.from(v);
+        });
+      }
       bool newAgentMessage = false;
       bool modelAutoReconciled = false;
       setState(() {
@@ -350,6 +369,9 @@ class _WorkbenchState extends State<Workbench> {
             .whereType<Map>()
             .map((e) => Map<String, dynamic>.from(e))
             .toList();
+        if (parsedOasSummary.isNotEmpty) {
+          oasTaskConfigSummary = parsedOasSummary;
+        }
         if (allGoalsResp.isNotEmpty) {
           windowGoals = parsedGoals;
           windowDevices = parsedDevices;
@@ -415,6 +437,16 @@ class _WorkbenchState extends State<Workbench> {
         unawaited(ensureControlService());
       }
       oasxScheduler.ensureCatalogTasks(tasks);
+      final liveRuns = (status['runs'] as List? ?? const [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+      if (liveRuns.isNotEmpty || oasxScheduler.activeDispatches.isNotEmpty) {
+        oasxScheduler.reconcileWithRuns(liveRuns);
+      }
+      if (oasxScheduler.hasAnyActiveSchedulePower && !_schedulerTicking) {
+        unawaited(_tickOasxScheduler(skipStatusFetch: true));
+      }
       if (newAgentMessage) {
         _scrollToLatestChat();
       }
@@ -575,6 +607,22 @@ class _WorkbenchState extends State<Workbench> {
         currentGoal = windowGoals[clean];
       }
     });
+    unawaited(_refreshOasTaskConfigSummary(clean));
+  }
+
+  Future<void> _refreshOasTaskConfigSummary(String profile) async {
+    try {
+      final resp = await api.taskConfigsSummary(profile: profile);
+      if (!mounted) return;
+      final raw = resp['tasks'];
+      if (raw is Map) {
+        final parsed = <String, Map<String, dynamic>>{};
+        raw.forEach((k, v) {
+          if (v is Map) parsed['$k'] = Map<String, dynamic>.from(v);
+        });
+        setState(() => oasTaskConfigSummary = parsed);
+      }
+    } catch (_) {}
   }
 
   Future<void> _batchPauseAllWindows() async {
@@ -863,6 +911,11 @@ class _WorkbenchState extends State<Workbench> {
   }
 
   Future<void> stop() async {
+    final hadScheduler = oasxScheduler.hasAnyPowerEnabled;
+    if (hadScheduler) {
+      oasxScheduler.stopAllPower();
+      unawaited(api.setNativeSchedulesEnabled(false).catchError((Object _) => <String, dynamic>{}));
+    }
     final runs = (status['runs'] as List? ?? [])
         .whereType<Map>()
         .where((r) => r['status'] == 'running' || r['status'] == 'stopping')
@@ -870,7 +923,7 @@ class _WorkbenchState extends State<Workbench> {
     final hasRunningGoal = windowGoals.values
         .any((g) => ['running', 'dispatching', 'pausing'].contains('${g['state'] ?? ''}'));
     if (runs.isEmpty && !hasRunningGoal) {
-      setState(() => notice = '当前状态中没有运行任务');
+      setState(() => notice = hadScheduler ? '已停止所有实例自动调度' : '当前状态中没有运行任务');
       return;
     }
     try {
@@ -886,6 +939,298 @@ class _WorkbenchState extends State<Workbench> {
       }
       await refresh();
     }
+  }
+
+  bool _isCatalogTaskSupported(String taskId) {
+    if (taskId == 'Script' || taskId == 'GlobalGame') return false;
+    if (tasks.isEmpty) return true;
+    final match = tasks.where((t) => '${t['task']}' == taskId).firstOrNull;
+    return match == null ? true : match['supported'] == true;
+  }
+
+  String _friendlyRunError(Object e) {
+    final raw = '$e';
+    final jsonStart = raw.indexOf('{');
+    if (jsonStart >= 0) {
+      try {
+        final decoded = jsonDecode(raw.substring(jsonStart));
+        if (decoded is Map) {
+          final detail = '${decoded['detail'] ?? decoded['error'] ?? decoded['message'] ?? ''}'.trim();
+          if (detail.isNotEmpty) return detail;
+        }
+      } catch (_) {}
+    }
+    return raw.replaceFirst('HttpException: ', '');
+  }
+
+  void _mergeRunRecordIntoStatus(Map<String, dynamic> rec) {
+    if (!mounted) return;
+    final rid = '${rec['id'] ?? ''}'.trim();
+    final currentRuns = (status['runs'] as List? ?? const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    if (rid.isNotEmpty) {
+      currentRuns.removeWhere((r) => '${r['id'] ?? ''}' == rid);
+    }
+    currentRuns.insert(0, Map<String, dynamic>.from(rec));
+    setState(() {
+      status = {
+        ...status,
+        'runs': currentRuns,
+        'latest': Map<String, dynamic>.from(rec),
+      };
+    });
+  }
+
+  Future<({bool started, String message})> _dispatchScheduledTask(
+    String profileName,
+    String taskId, {
+    bool oneShot = false,
+  }) async {
+    final cleanProf = profileName.trim().isEmpty ? 'tomoe1' : profileName.trim();
+    final taskTitle = chineseTaskName(taskId);
+    if (!_isCatalogTaskSupported(taskId)) {
+      return (started: false, message: '「$taskTitle」暂不支持实机执行');
+    }
+    if (_dispatchingProfiles.contains(cleanProf)) {
+      return (started: false, message: '$cleanProf 正在派发任务中，请稍候');
+    }
+    _dispatchingProfiles.add(cleanProf);
+    try {
+      final cfg = oasxScheduler.profiles[cleanProf]?.configFor(taskId);
+      final maxCap = (taskId == 'Chess' && cleanProf == 'tomoe1') ? 1000 : 100;
+      final budget = (cfg?.maxActions ?? limit).clamp(1, maxCap);
+      final rec = await api.run(
+        taskId,
+        budget,
+        config: cleanProf,
+        confirmExecution: true,
+        chessLineup: (taskId == 'Chess' && cleanProf == 'tomoe1') ? 'auto' : null,
+      );
+      final runId = '${rec['id'] ?? ''}'.trim();
+      oasxScheduler.recordDispatchedRun(cleanProf, taskId, runId, oneShot: oneShot);
+      _mergeRunRecordIntoStatus(rec);
+      return (started: true, message: '已在 $cleanProf 开始执行「$taskTitle」');
+    } catch (e) {
+      final raw = '$e';
+      final detail = _friendlyRunError(e);
+      if (raw.contains('HTTP 409')) {
+        oasxScheduler.setDispatchCooldown(
+          cleanProf,
+          const Duration(seconds: 12),
+          notice: '设备忙碌，稍后重试：$detail',
+        );
+        return (started: false, message: '$cleanProf 设备忙碌，稍后自动重试：$detail');
+      }
+      if (raw.contains('HTTP 400') || raw.contains('HTTP 403')) {
+        if (!oneShot) {
+          oasxScheduler.setPower(cleanProf, false);
+        }
+        oasxScheduler.setDispatchCooldown(
+          cleanProf,
+          const Duration(seconds: 20),
+          notice: '启动失败：$detail',
+        );
+        return (started: false, message: '$cleanProf 启动失败：$detail');
+      }
+      oasxScheduler.setDispatchCooldown(
+        cleanProf,
+        const Duration(seconds: 15),
+        notice: '控制端异常，稍后重试：$detail',
+      );
+      return (started: false, message: '$cleanProf 启动失败：$detail');
+    } finally {
+      _dispatchingProfiles.remove(cleanProf);
+    }
+  }
+
+  Future<void> _tickOasxScheduler({bool skipStatusFetch = false, String? onlyProfile}) async {
+    if (_schedulerTicking || !mounted) return;
+    _schedulerTicking = true;
+    try {
+      if (!skipStatusFetch) {
+        try {
+          final latestStatus = await api.status();
+          if (!mounted) return;
+          setState(() => status = latestStatus);
+        } catch (_) {}
+      }
+      final liveRuns = (status['runs'] as List? ?? const [])
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+      oasxScheduler.reconcileWithRuns(liveRuns);
+      oasxScheduler.evaluateDueTimers();
+
+      final targets = onlyProfile != null
+          ? <String>[onlyProfile]
+          : oasxScheduler.profiles.keys.toList();
+      for (final prof in targets) {
+        if (!mounted) break;
+        final nextCfg = oasxScheduler.pickNextDueTask(
+          prof,
+          status: status,
+          currentGoal: currentGoal,
+          windowGoals: windowGoals,
+          loop: loop,
+          isSupported: _isCatalogTaskSupported,
+        );
+        if (nextCfg != null) {
+          await _dispatchScheduledTask(prof, nextCfg.taskId);
+        }
+      }
+    } finally {
+      _schedulerTicking = false;
+    }
+  }
+
+  Future<String> _startProfileScheduler(String profileName) async {
+    final cleanProf = profileName.trim().isEmpty ? 'tomoe1' : profileName.trim();
+    oasxScheduler.setPower(cleanProf, true);
+    unawaited(api.setNativeSchedulesEnabled(true).catchError((Object _) => <String, dynamic>{}));
+
+    try {
+      final latestStatus = await api.status();
+      if (mounted) setState(() => status = latestStatus);
+    } catch (_) {}
+    final liveRuns = (status['runs'] as List? ?? const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    oasxScheduler.reconcileWithRuns(liveRuns);
+
+    final snap = oasxScheduler.snapshotFor(
+      profileName: cleanProf,
+      status: status,
+      currentGoal: currentGoal,
+      windowGoals: windowGoals,
+      loop: loop,
+    );
+    if (snap.runningTask != null) {
+      return '$cleanProf 调度已启动（当前正在执行「${snap.runningTask!.chineseName}」，结束后将自动依次续跑队列）';
+    }
+    final nextCfg = oasxScheduler.pickNextDueTask(
+      cleanProf,
+      status: status,
+      currentGoal: currentGoal,
+      windowGoals: windowGoals,
+      loop: loop,
+      isSupported: _isCatalogTaskSupported,
+    );
+    if (nextCfg != null) {
+      final res = await _dispatchScheduledTask(cleanProf, nextCfg.taskId);
+      return res.started
+          ? '$cleanProf 调度已启动，开始执行「${chineseTaskName(nextCfg.taskId)}」'
+          : res.message;
+    }
+    if (snap.pendingTasks.isNotEmpty) {
+      return '$cleanProf 调度已启动，但当前队列中的任务暂不支持实机执行';
+    }
+    if (snap.waitingTasks.isNotEmpty) {
+      final firstWait = snap.waitingTasks.first;
+      return '$cleanProf 调度已启动，将在 ${formatOasxShortNextTime(firstWait.nextRun!)} 自动执行「${firstWait.chineseName}」';
+    }
+    return '$cleanProf 调度已启动，当前暂无已启用任务（可在「任务管理」勾选）';
+  }
+
+  Future<String> _stopProfileScheduler(String profileName) async {
+    final cleanProf = profileName.trim().isEmpty ? 'tomoe1' : profileName.trim();
+    oasxScheduler.setPower(cleanProf, false);
+    if (!oasxScheduler.hasAnyActiveSchedulePower) {
+      unawaited(api.setNativeSchedulesEnabled(false).catchError((Object _) => <String, dynamic>{}));
+    }
+
+    final snap = oasxScheduler.snapshotFor(
+      profileName: cleanProf,
+      status: status,
+      currentGoal: currentGoal,
+      windowGoals: windowGoals,
+      loop: loop,
+    );
+    final running = snap.runningTask;
+    oasxScheduler.clearActiveDispatch(cleanProf, notice: '调度已停止');
+
+    var stoppedAny = false;
+    if (running != null && running.taskId.isNotEmpty) {
+      try {
+        await api.stopTask(running.taskId, config: cleanProf);
+        stoppedAny = true;
+      } catch (_) {}
+    }
+    final profGoal = windowGoals[cleanProf];
+    if (profGoal != null &&
+        const ['running', 'dispatching', 'pausing'].contains('${profGoal['state'] ?? ''}')) {
+      try {
+        await api.batchPauseGoals(profiles: [cleanProf]);
+        stoppedAny = true;
+      } catch (_) {}
+    }
+    if (stoppedAny && widget.connectOnStart) {
+      unawaited(refresh());
+    }
+    if (running != null && stoppedAny) {
+      return '$cleanProf 调度已停止，已请求中止「${running.chineseName}」';
+    }
+    return '$cleanProf 调度已停止';
+  }
+
+  Future<String> _runAllEnabledNow(String profileName) async {
+    final cleanProf = profileName.trim().isEmpty ? 'tomoe1' : profileName.trim();
+    final n = oasxScheduler.bulkQuickRunAll(profileName: cleanProf);
+    if (n == 0) {
+      return '$cleanProf 当前暂无已启用任务，请先在「任务管理」勾选任务';
+    }
+    final res = await _startProfileScheduler(cleanProf);
+    return '已将 $n 项已启用任务全部加入队列 · $res';
+  }
+
+  Future<String> _runSingleTaskNow(String profileName, String taskId) async {
+    final cleanProf = profileName.trim().isEmpty ? 'tomoe1' : profileName.trim();
+    final taskTitle = chineseTaskName(taskId);
+    if (!_isCatalogTaskSupported(taskId)) {
+      return '「$taskTitle」暂不支持实机执行';
+    }
+    oasxScheduler.quickRunTask(taskId, profileName: cleanProf);
+
+    try {
+      final latestStatus = await api.status();
+      if (mounted) setState(() => status = latestStatus);
+    } catch (_) {}
+    final liveRuns = (status['runs'] as List? ?? const [])
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+    oasxScheduler.reconcileWithRuns(liveRuns);
+
+    final snap = oasxScheduler.snapshotFor(
+      profileName: cleanProf,
+      status: status,
+      currentGoal: currentGoal,
+      windowGoals: windowGoals,
+      loop: loop,
+    );
+    if (snap.runningTask != null) {
+      if (snap.runningTask!.taskId == taskId) {
+        return '「$taskTitle」正在 $cleanProf 执行中';
+      }
+      oasxScheduler.queuePriorityJump(cleanProf, taskId);
+      oasxScheduler.setPower(cleanProf, true);
+      unawaited(api.setNativeSchedulesEnabled(true).catchError((Object _) => <String, dynamic>{}));
+      return '当前正在执行「${snap.runningTask!.chineseName}」，已将「$taskTitle」设为下一项优先执行';
+    }
+    final isPowerOn = oasxScheduler.profiles[cleanProf]?.powerEnabled == true;
+    final res = await _dispatchScheduledTask(cleanProf, taskId, oneShot: !isPowerOn);
+    return res.message;
+  }
+
+  Future<String> _runFlowNow(String profileName, FlowPresetModel flow) async {
+    final cleanProf = profileName.trim().isEmpty ? 'tomoe1' : profileName.trim();
+    if (!oasxScheduler.applyFlowToProfile(flow, profileName: cleanProf, runNow: true)) {
+      return '请先在左侧新建配置实例后再执行流程';
+    }
+    final res = await _startProfileScheduler(cleanProf);
+    return '已将流程「${flow.name}」（${flow.tasks.length} 项）加入队列 · $res';
   }
 
   String loopStateLabel() {
@@ -1136,6 +1481,7 @@ class _WorkbenchState extends State<Workbench> {
   void dispose() {
     loopTimer?.cancel();
     timer?.cancel();
+    schedulerTimer?.cancel();
     oasxScheduler.removeListener(_onSchedulerChanged);
     oasxScheduler.dispose();
     api.close();
@@ -1149,6 +1495,7 @@ class _WorkbenchState extends State<Workbench> {
     final snap = oasxScheduler.snapshotFor(
       status: status,
       currentGoal: currentGoal,
+      windowGoals: windowGoals,
       loop: loop,
     );
     final stateColor = switch (snap.stateTone) {
@@ -1242,7 +1589,10 @@ class _WorkbenchState extends State<Workbench> {
               value: snap.currentTaskText,
               valueColor: snap.runningTask != null ? const Color(0xFF3DDC97) : Colors.white70,
               borderColor: snap.runningTask != null ? const Color(0x553DDC97) : kTomoeLine,
-              onTap: () => setState(() => page = snap.runningTask != null ? 1 : 3),
+              onTap: () => setState(() {
+                final isScheduledRun = snap.powerEnabled || oasxScheduler.activeDispatches.containsKey(snap.profileName);
+                page = (snap.runningTask != null && !isScheduledRun) ? 1 : 3;
+              }),
             ),
             const SizedBox(width: 8),
             pill(
@@ -1574,12 +1924,14 @@ class _WorkbenchState extends State<Workbench> {
                             scheduler: oasxScheduler,
                             status: status,
                             currentGoal: currentGoal,
+                            windowGoals: windowGoals,
                             loop: loop,
                             active: page == 3,
-                            onPrepare: (steps, text) async {
-                              await _prepareForTargets(steps, text: text);
-                              if (mounted) setState(() => page = 1);
-                            },
+                            onStartScheduler: _startProfileScheduler,
+                            onStopScheduler: _stopProfileScheduler,
+                            onRunAllNow: _runAllEnabledNow,
+                            onRunTaskNow: _runSingleTaskNow,
+                            onRunFlowNow: _runFlowNow,
                           ),
                           LearningPanel(
                             key: learningKey,
@@ -2546,16 +2898,28 @@ class _WorkbenchState extends State<Workbench> {
                                         rawSupportNote.contains('NEEDS_WORK')))
                                 ? '液态小模型已就绪（${cfcGradeLabel(cfcGrade)}${cfcProv.isNotEmpty ? ' · $cfcProv' : ''}），优先本地 CfC 小模型执行，未知界面由规则与大模型兜底'
                                 : rawSupportNote;
+                            final taskId = '${t['task'] ?? ''}';
+                            final oasMeta = oasTaskConfigSummary[taskId];
+                            final hasSoul = oasMeta?['has_switch_soul'] == true;
+                            final soulOn = oasMeta?['switch_soul_enabled'] == true;
+                            final soulLabel = '${oasMeta?['switch_soul_label'] ?? ''}'.trim();
+                            final modeHighlights = (oasMeta?['mode_highlights'] as List? ?? const [])
+                                .map((e) => '$e'.trim())
+                                .where((s) => s.isNotEmpty)
+                                .toList();
+                            final grpCount = (oasMeta?['group_count'] as num?)?.toInt() ?? 0;
                             return Card(
                               child: ListTile(
                                 selected: selected == t['task'],
-                                onTap: () => setState(() => selected = '${t['task']}'),
+                                onTap: () => setState(() => selected = taskId),
                                 leading: Icon(selected == t['task'] ? Icons.radio_button_checked : Icons.radio_button_unchecked),
-                                title: Row(
+                                title: Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
                                   children: [
-                                    Flexible(child: Text('${t['name']}')),
-                                    if (t['supported'] == true) ...[
-                                      const SizedBox(width: 8),
+                                    Text('${t['name']}'),
+                                    if (t['supported'] == true)
                                       Container(
                                         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
                                         decoration: BoxDecoration(
@@ -2565,9 +2929,7 @@ class _WorkbenchState extends State<Workbench> {
                                         ),
                                         child: const Text('可确认派发', style: TextStyle(fontSize: 10, color: Color(0xFF3DDC97))),
                                       ),
-                                    ],
-                                    if (hasCfc && modelLabel.isNotEmpty) ...[
-                                      const SizedBox(width: 6),
+                                    if (hasCfc && modelLabel.isNotEmpty)
                                       Container(
                                         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
                                         decoration: BoxDecoration(
@@ -2577,7 +2939,37 @@ class _WorkbenchState extends State<Workbench> {
                                         ),
                                         child: Text(modelLabel, style: const TextStyle(fontSize: 10, color: kTomoeCyanSoft)),
                                       ),
-                                    ],
+                                    if (hasSoul)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                        decoration: BoxDecoration(
+                                          color: soulOn ? const Color(0x283DDC97) : const Color(0x22F2C14E),
+                                          borderRadius: BorderRadius.circular(6),
+                                          border: Border.all(
+                                            color: soulOn ? const Color(0x553DDC97) : const Color(0x44F2C14E),
+                                          ),
+                                        ),
+                                        child: Text(
+                                          soulOn && soulLabel.isNotEmpty ? '换御魂 · $soulLabel' : '可换御魂',
+                                          style: TextStyle(
+                                            fontSize: 10,
+                                            color: soulOn ? const Color(0xFF3DDC97) : const Color(0xFFF2C14E),
+                                          ),
+                                        ),
+                                      ),
+                                    if (modeHighlights.isNotEmpty)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0x18FFFFFF),
+                                          borderRadius: BorderRadius.circular(6),
+                                          border: Border.all(color: const Color(0x2EFFFFFF)),
+                                        ),
+                                        child: Text(
+                                          modeHighlights.join(' · '),
+                                          style: const TextStyle(fontSize: 10, color: Colors.white70),
+                                        ),
+                                      ),
                                   ],
                                 ),
                                 subtitle: Text(
@@ -2587,7 +2979,31 @@ class _WorkbenchState extends State<Workbench> {
                                 ),
                                 trailing: Wrap(
                                   spacing: 6,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
                                   children: [
+                                    OutlinedButton.icon(
+                                      style: OutlinedButton.styleFrom(
+                                        visualDensity: VisualDensity.compact,
+                                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                        side: BorderSide(
+                                          color: (hasSoul || grpCount > 0)
+                                              ? const Color(0x555EC8E8)
+                                              : kTomoeLine,
+                                        ),
+                                      ),
+                                      onPressed: () => showOasTaskConfigDialog(
+                                        context,
+                                        api: api,
+                                        taskId: taskId,
+                                        profile: activeProf,
+                                        onSaved: () => unawaited(_refreshOasTaskConfigSummary(activeProf)),
+                                      ),
+                                      icon: const Icon(Icons.tune_rounded, size: 14, color: kTomoeCyanSoft),
+                                      label: Text(
+                                        hasSoul ? '御魂/模式' : (grpCount > 0 ? '参数($grpCount)' : '参数'),
+                                        style: const TextStyle(fontSize: 11, color: kTomoeCyanSoft),
+                                      ),
+                                    ),
                                     if (hasCfc)
                                       Chip(
                                         visualDensity: VisualDensity.compact,

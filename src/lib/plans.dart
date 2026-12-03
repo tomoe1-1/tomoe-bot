@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'api.dart';
+import 'oas_task_config_panel.dart';
 import 'oasx_scheduler.dart';
 import 'task_presentation.dart';
 import 'theme.dart';
@@ -15,9 +16,14 @@ class Plans extends StatefulWidget {
   final OasxSchedulerController scheduler;
   final Map<String, dynamic> status;
   final Map<String, dynamic>? currentGoal;
+  final Map<String, Map<String, dynamic>> windowGoals;
   final Map<String, dynamic> loop;
   final bool active;
-  final Future<void> Function(List<String>, String)? onPrepare;
+  final Future<String> Function(String profileName)? onStartScheduler;
+  final Future<String> Function(String profileName)? onStopScheduler;
+  final Future<String> Function(String profileName)? onRunAllNow;
+  final Future<String> Function(String profileName, String taskId)? onRunTaskNow;
+  final Future<String> Function(String profileName, FlowPresetModel flow)? onRunFlowNow;
 
   const Plans({
     super.key,
@@ -26,9 +32,14 @@ class Plans extends StatefulWidget {
     required this.scheduler,
     this.status = const {},
     this.currentGoal,
+    this.windowGoals = const {},
     this.loop = const {},
     this.active = false,
-    this.onPrepare,
+    this.onStartScheduler,
+    this.onStopScheduler,
+    this.onRunAllNow,
+    this.onRunTaskNow,
+    this.onRunFlowNow,
   });
 
   @override
@@ -45,6 +56,12 @@ class _PlansState extends State<Plans> {
   String _catalogQuery = '';
   String? _editingTaskId;
   TaskScheduleConfig? _draftConfig;
+  final GlobalKey<OasTaskConfigSectionState> _oasConfigKey = GlobalKey<OasTaskConfigSectionState>();
+  Map<String, Map<String, dynamic>> _oasConfigSummary = const {};
+  String _oasSummaryProfile = '';
+  bool _oasConfigDirty = false;
+  bool _savingParams = false;
+  bool _dispatchBusy = false;
   bool _syncing = false;
   bool _hasSyncedRemote = false;
   String _toast = '';
@@ -96,7 +113,32 @@ class _PlansState extends State<Plans> {
   }
 
   void _onSchedulerChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {});
+    final prof = widget.scheduler.activeProfile;
+    if (widget.active && prof.isNotEmpty && prof != _oasSummaryProfile) {
+      unawaited(_loadOasConfigSummary(force: true));
+    }
+  }
+
+  Future<void> _loadOasConfigSummary({bool force = false}) async {
+    final prof = widget.scheduler.activeProfile.trim().isEmpty ? 'tomoe1' : widget.scheduler.activeProfile.trim();
+    if (!force && _oasSummaryProfile == prof && _oasConfigSummary.isNotEmpty) return;
+    _oasSummaryProfile = prof;
+    try {
+      final resp = await widget.api.taskConfigsSummary(profile: prof);
+      if (!mounted) return;
+      final raw = resp['tasks'];
+      if (raw is Map) {
+        final parsed = <String, Map<String, dynamic>>{};
+        raw.forEach((k, v) {
+          if (v is Map) parsed['$k'] = Map<String, dynamic>.from(v);
+        });
+        setState(() => _oasConfigSummary = parsed);
+      }
+    } catch (_) {
+      // Summary is optional enrichment; keep UI usable offline.
+    }
   }
 
   void _showToast(String msg, {String? actionLabel, VoidCallback? onAction}) {
@@ -141,38 +183,261 @@ class _PlansState extends State<Plans> {
       } catch (_) {}
       if (!mounted) return;
       widget.scheduler.mergeRemoteData(nativeSchedules: ns, automation: auto);
+      unawaited(_loadOasConfigSummary(force: true));
     } finally {
       if (mounted) setState(() => _syncing = false);
     }
   }
 
   Future<void> _togglePower(String profileName, bool nextEnabled) async {
-    widget.scheduler.setPower(profileName, nextEnabled);
+    if (_dispatchBusy) return;
+    setState(() => _dispatchBusy = true);
     try {
-      await widget.api.setNativeSchedulesEnabled(nextEnabled);
-    } catch (_) {
-      // Local OASX state persists even if optional remote cron toggle is offline.
+      if (nextEnabled) {
+        if (widget.onStartScheduler != null) {
+          final msg = await widget.onStartScheduler!(profileName);
+          if (mounted) _showToast(msg);
+          return;
+        }
+        widget.scheduler.setPower(profileName, true);
+        try {
+          await widget.api.setNativeSchedulesEnabled(true);
+        } catch (_) {}
+        final nextCfg = widget.scheduler.pickNextDueTask(
+          profileName,
+          status: widget.status,
+          currentGoal: widget.currentGoal,
+          windowGoals: widget.windowGoals,
+          loop: widget.loop,
+          isSupported: _isTaskSupported,
+        );
+        if (nextCfg != null) {
+          try {
+            final rec = await widget.api.run(
+              nextCfg.taskId,
+              nextCfg.maxActions.clamp(1, 100),
+              config: profileName,
+              confirmExecution: true,
+            );
+            widget.scheduler.recordDispatchedRun(profileName, nextCfg.taskId, '${rec['id'] ?? ''}');
+            if (mounted) _showToast('$profileName 调度已启动，开始执行「${chineseTaskName(nextCfg.taskId)}」');
+            return;
+          } catch (e) {
+            if (mounted) _showToast('$profileName 调度已开启，启动失败：$e');
+            return;
+          }
+        }
+        if (mounted) _showToast('$profileName 调度已启动');
+      } else {
+        if (widget.onStopScheduler != null) {
+          final msg = await widget.onStopScheduler!(profileName);
+          if (mounted) _showToast(msg);
+          return;
+        }
+        widget.scheduler.setPower(profileName, false);
+        if (!widget.scheduler.hasAnyActiveSchedulePower) {
+          try {
+            await widget.api.setNativeSchedulesEnabled(false);
+          } catch (_) {}
+        }
+        final snap = widget.scheduler.snapshotFor(
+          profileName: profileName,
+          status: widget.status,
+          currentGoal: widget.currentGoal,
+          windowGoals: widget.windowGoals,
+          loop: widget.loop,
+        );
+        final running = snap.runningTask;
+        widget.scheduler.clearActiveDispatch(profileName, notice: '调度已停止');
+        if (running != null && running.taskId.isNotEmpty) {
+          try {
+            await widget.api.stopTask(running.taskId, config: profileName);
+          } catch (_) {}
+        }
+        if (mounted) {
+          _showToast(running != null ? '$profileName 调度已停止，已请求中止「${running.chineseName}」' : '$profileName 调度已停止');
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _dispatchBusy = false);
     }
-    _showToast('$profileName 调度器已${nextEnabled ? '开启' : '停止'}');
+  }
+
+  Future<void> _runAllNow(String profileName) async {
+    if (_dispatchBusy) return;
+    setState(() => _dispatchBusy = true);
+    try {
+      if (widget.onRunAllNow != null) {
+        final msg = await widget.onRunAllNow!(profileName);
+        if (mounted) _showToast(msg);
+        return;
+      }
+      final n = widget.scheduler.bulkQuickRunAll(profileName: profileName);
+      if (n == 0) {
+        if (mounted) _showToast('$profileName 当前暂无已启用任务，请先在「任务管理」勾选');
+        return;
+      }
+      widget.scheduler.setPower(profileName, true);
+      try {
+        await widget.api.setNativeSchedulesEnabled(true);
+      } catch (_) {}
+      final nextCfg = widget.scheduler.pickNextDueTask(
+        profileName,
+        status: widget.status,
+        currentGoal: widget.currentGoal,
+        windowGoals: widget.windowGoals,
+        loop: widget.loop,
+        isSupported: _isTaskSupported,
+      );
+      if (nextCfg != null) {
+        try {
+          final rec = await widget.api.run(
+            nextCfg.taskId,
+            nextCfg.maxActions.clamp(1, 100),
+            config: profileName,
+            confirmExecution: true,
+          );
+          widget.scheduler.recordDispatchedRun(profileName, nextCfg.taskId, '${rec['id'] ?? ''}');
+          if (mounted) {
+            _showToast('已将 $n 项已启用任务全部加入队列并开始执行「${chineseTaskName(nextCfg.taskId)}」');
+          }
+          return;
+        } catch (e) {
+          if (mounted) _showToast('已加入队列并开启调度，启动失败：$e');
+          return;
+        }
+      }
+      if (mounted) _showToast('已将 $n 项已启用任务全部加入队列并开启调度');
+    } finally {
+      if (mounted) setState(() => _dispatchBusy = false);
+    }
+  }
+
+  Future<void> _runTaskNow(String profileName, String taskId) async {
+    if (_dispatchBusy) return;
+    setState(() => _dispatchBusy = true);
+    try {
+      if (widget.onRunTaskNow != null) {
+        final msg = await widget.onRunTaskNow!(profileName, taskId);
+        if (mounted) _showToast(msg);
+        return;
+      }
+      if (!_isTaskSupported(taskId)) {
+        if (mounted) _showToast('「${chineseTaskName(taskId)}」暂不支持实机执行');
+        return;
+      }
+      widget.scheduler.quickRunTask(taskId, profileName: profileName);
+      final snap = widget.scheduler.snapshotFor(
+        profileName: profileName,
+        status: widget.status,
+        currentGoal: widget.currentGoal,
+        windowGoals: widget.windowGoals,
+        loop: widget.loop,
+      );
+      if (snap.runningTask != null) {
+        if (snap.runningTask!.taskId == taskId) {
+          if (mounted) _showToast('「${chineseTaskName(taskId)}」正在执行中');
+          return;
+        }
+        widget.scheduler.queuePriorityJump(profileName, taskId);
+        widget.scheduler.setPower(profileName, true);
+        if (mounted) _showToast('当前正在执行「${snap.runningTask!.chineseName}」，已将「${chineseTaskName(taskId)}」设为下一项优先执行');
+        return;
+      }
+      final cfg = widget.scheduler.profiles[profileName]?.configFor(taskId);
+      try {
+        final rec = await widget.api.run(
+          taskId,
+          (cfg?.maxActions ?? 45).clamp(1, 100),
+          config: profileName,
+          confirmExecution: true,
+        );
+        widget.scheduler.recordDispatchedRun(
+          profileName,
+          taskId,
+          '${rec['id'] ?? ''}',
+          oneShot: widget.scheduler.profiles[profileName]?.powerEnabled != true,
+        );
+        if (mounted) _showToast('已在 $profileName 立即开始执行「${chineseTaskName(taskId)}」');
+      } catch (e) {
+        if (mounted) _showToast('启动「${chineseTaskName(taskId)}」失败：$e');
+      }
+    } finally {
+      if (mounted) setState(() => _dispatchBusy = false);
+    }
+  }
+
+  Future<void> _runFlowNow(FlowPresetModel flow) async {
+    final activeProfile = widget.scheduler.currentProfileOrNull;
+    if (activeProfile == null) {
+      _showToast('请先在左侧新建一个配置实例后再执行流程');
+      return;
+    }
+    if (_dispatchBusy) return;
+    setState(() {
+      _tab = _OasxTab.overview;
+      _dispatchBusy = true;
+    });
+    try {
+      if (widget.onRunFlowNow != null) {
+        final msg = await widget.onRunFlowNow!(activeProfile.name, flow);
+        if (mounted) _showToast(msg);
+        return;
+      }
+      widget.scheduler.applyFlowToProfile(flow, profileName: activeProfile.name, runNow: true);
+      widget.scheduler.setPower(activeProfile.name, true);
+      final nextCfg = widget.scheduler.pickNextDueTask(
+        activeProfile.name,
+        status: widget.status,
+        currentGoal: widget.currentGoal,
+        windowGoals: widget.windowGoals,
+        loop: widget.loop,
+        isSupported: _isTaskSupported,
+      );
+      if (nextCfg != null) {
+        try {
+          final rec = await widget.api.run(
+            nextCfg.taskId,
+            nextCfg.maxActions.clamp(1, 100),
+            config: activeProfile.name,
+            confirmExecution: true,
+          );
+          widget.scheduler.recordDispatchedRun(activeProfile.name, nextCfg.taskId, '${rec['id'] ?? ''}');
+          if (mounted) {
+            _showToast('已将流程「${flow.name}」加入队列并开始执行「${chineseTaskName(nextCfg.taskId)}」');
+          }
+          return;
+        } catch (e) {
+          if (mounted) _showToast('流程已加入队列，启动失败：$e');
+          return;
+        }
+      }
+      if (mounted) _showToast('已将流程「${flow.name}」共 ${flow.tasks.length} 项加入队列并开启调度');
+    } finally {
+      if (mounted) setState(() => _dispatchBusy = false);
+    }
   }
 
   List<Map<String, dynamic>> _resolvedCatalog() {
     if (widget.tasks.isNotEmpty) {
-      return widget.tasks.where((t) => '${t['task'] ?? ''}' != 'GlobalGame').toList();
+      return List<Map<String, dynamic>>.from(widget.tasks);
     }
     return [
       for (final e in taskLabels.entries)
-        if (e.key != 'GlobalGame')
-          {
-            'task': e.key,
-            'name': e.value['name'] ?? e.key,
-            'group': e.value['group'] ?? '其他',
-            'supported': true,
-          },
+        {
+          'task': e.key,
+          'name': e.value['name'] ?? e.key,
+          'group': e.value['group'] ?? '其他',
+          'supported': e.key != 'Script' &&
+              e.key != 'GlobalGame' &&
+              e.key != 'Restart' &&
+              e.key != 'AutoCheckinBigGod',
+        },
     ];
   }
 
   bool _isTaskSupported(String taskId) {
+    if (taskId == 'Script' || taskId == 'GlobalGame') return false;
     if (widget.tasks.isEmpty) return true;
     final match = widget.tasks.where((t) => '${t['task']}' == taskId).firstOrNull;
     return match == null ? true : match['supported'] == true;
@@ -205,29 +470,49 @@ class _PlansState extends State<Plans> {
     setState(() {
       _editingTaskId = taskId;
       _draftConfig = cfg;
+      _oasConfigDirty = false;
       _tab = _OasxTab.catalog;
     });
   }
 
-  void _saveTaskParams() {
+  Future<void> _saveTaskParams() async {
     final id = _editingTaskId;
     final draft = _draftConfig;
-    if (id == null || draft == null) return;
-    widget.scheduler.updateTaskConfig(id, draft);
-    setState(() {
-      _editingTaskId = null;
-      _draftConfig = null;
-    });
-    _showToast('${chineseTaskName(id)} 调度参数已保存');
-  }
+    if (id == null || draft == null || _savingParams) return;
+    final hasScheduler = id != 'Script' && id != 'GlobalGame';
+    final oasState = _oasConfigKey.currentState;
+    final hadOasDirty = oasState?.hasUnsavedChanges ?? false;
 
-  Future<void> _sendQueueToExecutor(List<String> taskIds, String label) async {
-    final supported = taskIds.where(_isTaskSupported).toList();
-    if (supported.isEmpty) {
-      _showToast('所选任务暂未支持实机派发，请检查支持状态');
-      return;
+    setState(() => _savingParams = true);
+    try {
+      if (hasScheduler) {
+        widget.scheduler.updateTaskConfig(id, draft);
+      }
+      var oasSavedOk = true;
+      if (oasState != null && hadOasDirty) {
+        oasSavedOk = await oasState.saveChanges();
+      }
+      if (!mounted) return;
+      if (!oasSavedOk) {
+        _showToast('${chineseTaskName(id)} 调度参数已保存，但任务专属参数写入失败，请检查下方提示');
+        return;
+      }
+      if (hadOasDirty) {
+        unawaited(_loadOasConfigSummary(force: true));
+      }
+      setState(() {
+        _editingTaskId = null;
+        _draftConfig = null;
+        _oasConfigDirty = false;
+      });
+      _showToast(
+        hadOasDirty
+            ? '${chineseTaskName(id)} 调度与任务参数已保存'
+            : (hasScheduler ? '${chineseTaskName(id)} 调度参数已保存' : '${chineseTaskName(id)} 参数未改动'),
+      );
+    } finally {
+      if (mounted) setState(() => _savingParams = false);
     }
-    await widget.onPrepare?.call(supported, label);
   }
 
   String _suggestNextProfileName() {
@@ -781,6 +1066,7 @@ class _PlansState extends State<Plans> {
     final activeSnap = widget.scheduler.snapshotFor(
       status: widget.status,
       currentGoal: widget.currentGoal,
+      windowGoals: widget.windowGoals,
       loop: widget.loop,
     );
     return LayoutBuilder(
@@ -947,6 +1233,7 @@ class _PlansState extends State<Plans> {
                               profileName: profileName,
                               status: widget.status,
                               currentGoal: widget.currentGoal,
+                              windowGoals: widget.windowGoals,
                               loop: widget.loop,
                             );
                             final selected = widget.scheduler.activeProfile == profileName;
@@ -1172,7 +1459,12 @@ class _PlansState extends State<Plans> {
   Widget _buildActiveWorkbench(OasxOverviewSnapshot snap) {
     final activeProfile = widget.scheduler.currentProfileOrNull;
     final accent = _toneColor(snap.stateTone);
-    final enabledCount = activeProfile == null ? 0 : activeProfile.tasks.values.where((t) => t.enabled).length;
+    final enabledCount = activeProfile == null
+        ? 0
+        : activeProfile.tasks.values
+            .where((t) => t.enabled && t.taskId != 'Script' && t.taskId != 'GlobalGame')
+            .length;
+    final runtimeHint = activeProfile == null ? '' : (widget.scheduler.lastDispatchNotice[snap.profileName] ?? '');
     return Container(
       decoration: BoxDecoration(
         color: const Color(0xC6101822),
@@ -1216,6 +1508,13 @@ class _PlansState extends State<Plans> {
                             : '${snap.stateLabel}  ·  已启用 $enabledCount 项  ·  队列 ${snap.pendingTasks.length}  ·  等待 ${snap.waitingTasks.length}',
                         style: const TextStyle(fontSize: 11, color: Colors.white60),
                       ),
+                      if (runtimeHint.isNotEmpty)
+                        Text(
+                          runtimeHint,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 10.5, color: kTomoeCyanSoft),
+                        ),
                     ],
                   ),
                 ],
@@ -1233,12 +1532,9 @@ class _PlansState extends State<Plans> {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     OutlinedButton.icon(
-                      onPressed: enabledCount == 0
+                      onPressed: (enabledCount == 0 || _dispatchBusy)
                           ? null
-                          : () {
-                              final n = widget.scheduler.bulkQuickRunAll();
-                              _showToast('已将 $n 项已启用任务全部提至「队列中」');
-                            },
+                          : () => unawaited(_runAllNow(snap.profileName)),
                       icon: const Icon(Icons.flash_on_rounded, size: 16, color: Color(0xFFF2C14E)),
                       label: const Text('全部立即执行', style: TextStyle(fontSize: 12)),
                     ),
@@ -1246,27 +1542,20 @@ class _PlansState extends State<Plans> {
                       onPressed: snap.pendingTasks.isEmpty
                           ? null
                           : () {
-                              final n = widget.scheduler.bulkQuickWaitAll();
+                              final n = widget.scheduler.bulkQuickWaitAll(profileName: snap.profileName);
                               _showToast('已将 $n 项到期任务推迟至下一周期');
                             },
                       icon: const Icon(Icons.schedule_rounded, size: 16),
                       label: const Text('全部立即等待', style: TextStyle(fontSize: 12)),
                     ),
-                    if (snap.pendingTasks.isNotEmpty && widget.onPrepare != null)
-                      FilledButton.tonalIcon(
-                        onPressed: () => _sendQueueToExecutor(
-                          snap.pendingTasks.map((e) => e.taskId).toList(),
-                          '${snap.profileName} 调度队列（${snap.pendingTasks.length}项）',
-                        ),
-                        icon: const Icon(Icons.playlist_play_rounded, size: 18),
-                        label: const Text('派发队列至任务中心', style: TextStyle(fontSize: 12)),
-                      ),
                     FilledButton.icon(
                       style: FilledButton.styleFrom(
                         backgroundColor: snap.powerEnabled ? const Color(0xFF284840) : kTomoeCyan,
                         foregroundColor: snap.powerEnabled ? const Color(0xFF3DDC97) : Colors.black,
                       ),
-                      onPressed: () => _togglePower(snap.profileName, !snap.powerEnabled),
+                      onPressed: _dispatchBusy
+                          ? null
+                          : () => unawaited(_togglePower(snap.profileName, !snap.powerEnabled)),
                       icon: Icon(
                         snap.powerEnabled ? Icons.stop_circle_outlined : Icons.play_arrow_rounded,
                         size: 18,
@@ -1437,7 +1726,7 @@ class _PlansState extends State<Plans> {
               : ListView.separated(
                   itemCount: allRows.length,
                   separatorBuilder: (_, __) => const SizedBox(height: 8),
-                  itemBuilder: (_, i) => _buildOverviewRow(allRows[i]),
+                  itemBuilder: (_, i) => _buildOverviewRow(snap.profileName, allRows[i]),
                 ),
         ),
         const Divider(height: 22),
@@ -1507,12 +1796,13 @@ class _PlansState extends State<Plans> {
                           ),
                           _oasxIconBtn(
                             Icons.flash_on_rounded,
-                            '立即重入队列',
-                            () {
-                              widget.scheduler.quickRunTask(f.taskId);
-                              widget.scheduler.dismissFailedRun(f.runId);
-                              _showToast('${f.chineseName} 已提至队列中');
-                            },
+                            '立即重试执行',
+                            _dispatchBusy
+                                ? null
+                                : () {
+                                    widget.scheduler.dismissFailedRun(f.runId);
+                                    unawaited(_runTaskNow(snap.profileName, f.taskId));
+                                  },
                             color: const Color(0xFFF2C14E),
                           ),
                           _oasxIconBtn(
@@ -1545,7 +1835,7 @@ class _PlansState extends State<Plans> {
         child: Text('$label $count', style: TextStyle(fontSize: 11.5, color: color, fontWeight: FontWeight.w500)),
       );
 
-  Widget _buildOverviewRow(OasxTaskRowData row) {
+  Widget _buildOverviewRow(String profileName, OasxTaskRowData row) {
     final (IconData icon, Color tint, Color bg, String tag) = switch (row.bucket) {
       OasxBucketType.running => (Icons.bolt_rounded, const Color(0xFF3DDC97), const Color(0x223DDC97), '运行中'),
       OasxBucketType.pending => (Icons.layers_rounded, const Color(0xFFF2C14E), const Color(0x1FF2C14E), '队列中'),
@@ -1590,20 +1880,35 @@ class _PlansState extends State<Plans> {
                 ),
                 const SizedBox(height: 3),
                 if (row.nextRun != null)
-                  InkWell(
-                    borderRadius: BorderRadius.circular(4),
-                    onTap: () => _pickNextRun(row.taskId, row.nextRun!),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          '下次运行：${formatOasxDateTime(row.nextRun!)}',
-                          style: const TextStyle(fontSize: 12, color: kTomoeCyanSoft),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      InkWell(
+                        borderRadius: BorderRadius.circular(4),
+                        onTap: () => _pickNextRun(row.taskId, row.nextRun!),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              '下次运行：${formatOasxDateTime(row.nextRun!)}',
+                              style: const TextStyle(fontSize: 12, color: kTomoeCyanSoft),
+                            ),
+                            const SizedBox(width: 4),
+                            const Icon(Icons.edit_calendar_outlined, size: 13, color: Colors.white54),
+                          ],
                         ),
-                        const SizedBox(width: 4),
-                        const Icon(Icons.edit_calendar_outlined, size: 13, color: Colors.white54),
-                      ],
-                    ),
+                      ),
+                      if (row.dynamicHint.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            row.dynamicHint,
+                            style: const TextStyle(fontSize: 11, color: Colors.white60),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
                   )
                 else
                   Text(row.subtitle, style: const TextStyle(fontSize: 12, color: Colors.white70)),
@@ -1611,24 +1916,25 @@ class _PlansState extends State<Plans> {
             ),
           ),
           // OASX TaskStatusActionBar
-          _oasxIconBtn(
-            Icons.flash_on_rounded,
-            row.bucket == OasxBucketType.pending ? '送往任务中心准备执行' : '立即执行（提至队列中）',
-            () {
-              if (row.bucket == OasxBucketType.pending && widget.onPrepare != null) {
-                _sendQueueToExecutor([row.taskId], row.chineseName);
-              } else {
-                widget.scheduler.quickRunTask(row.taskId);
-                _showToast('${row.chineseName} 已设为立即执行（队列中）');
-              }
-            },
-            color: const Color(0xFFF2C14E),
-          ),
+          if (row.bucket == OasxBucketType.running)
+            _oasxIconBtn(
+              Icons.stop_circle_outlined,
+              '停止当前任务',
+              _dispatchBusy ? null : () => unawaited(_togglePower(profileName, false)),
+              color: Colors.redAccent,
+            )
+          else
+            _oasxIconBtn(
+              Icons.flash_on_rounded,
+              '立即执行此任务',
+              _dispatchBusy ? null : () => unawaited(_runTaskNow(profileName, row.taskId)),
+              color: const Color(0xFFF2C14E),
+            ),
           _oasxIconBtn(
             Icons.schedule_rounded,
             '立即等待（推迟至下一周期）',
             () {
-              widget.scheduler.quickWaitTask(row.taskId);
+              widget.scheduler.quickWaitTask(row.taskId, profileName: profileName);
               final next = widget.scheduler.currentProfile.configFor(row.taskId).nextRun;
               _showToast('${row.chineseName} 已推迟至 ${formatOasxDateTime(next)}');
             },
@@ -1805,21 +2111,25 @@ class _PlansState extends State<Plans> {
                                       visualDensity: VisualDensity.compact,
                                       padding: const EdgeInsets.symmetric(horizontal: 8),
                                     ),
-                                    onPressed: () => widget.scheduler.setGroupEnabled(
-                                      allGroupTasks.map((e) => '${e['task']}'),
-                                      true,
-                                    ),
-                                    child: const Text('全开', style: TextStyle(fontSize: 11.5)),
+                                  onPressed: () => widget.scheduler.setGroupEnabled(
+                                    allGroupTasks
+                                        .map((e) => '${e['task']}')
+                                        .where((tid) => tid != 'Script' && tid != 'GlobalGame'),
+                                    true,
                                   ),
-                                  TextButton(
-                                    style: TextButton.styleFrom(
-                                      visualDensity: VisualDensity.compact,
-                                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                                    ),
-                                    onPressed: () => widget.scheduler.setGroupEnabled(
-                                      allGroupTasks.map((e) => '${e['task']}'),
-                                      false,
-                                    ),
+                                  child: const Text('全开', style: TextStyle(fontSize: 11.5)),
+                                ),
+                                TextButton(
+                                  style: TextButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                                  ),
+                                  onPressed: () => widget.scheduler.setGroupEnabled(
+                                    allGroupTasks
+                                        .map((e) => '${e['task']}')
+                                        .where((tid) => tid != 'Script' && tid != 'GlobalGame'),
+                                    false,
+                                  ),
                                     child: const Text('全关', style: TextStyle(fontSize: 11.5, color: Colors.white54)),
                                   ),
                                 ],
@@ -1834,38 +2144,56 @@ class _PlansState extends State<Plans> {
                                   final id = '${row['task']}';
                                   final cfg = profile.configFor(id);
                                   final supported = row['supported'] == true;
+                                  final isSystemOnly = id == 'Script' || id == 'GlobalGame';
+                                  final oasMeta = _oasConfigSummary[id];
+                                  final hasSoul = oasMeta?['has_switch_soul'] == true;
+                                  final soulOn = oasMeta?['switch_soul_enabled'] == true;
+                                  final soulLabel = '${oasMeta?['switch_soul_label'] ?? ''}'.trim();
+                                  final modeHighlights = (oasMeta?['mode_highlights'] as List? ?? const [])
+                                      .map((e) => '$e'.trim())
+                                      .where((s) => s.isNotEmpty)
+                                      .toList();
+                                  final grpCount = (oasMeta?['group_count'] as num?)?.toInt() ?? 0;
                                   return InkWell(
                                     onTap: () => _openTaskParams(id),
                                     child: Padding(
                                       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
                                       child: Row(
                                         children: [
-                                          IconButton(
-                                            tooltip: cfg.enabled ? '点击关闭调度' : '点击开启调度',
-                                            visualDensity: VisualDensity.compact,
-                                            constraints: const BoxConstraints.tightFor(width: 30, height: 30),
-                                            padding: EdgeInsets.zero,
-                                            onPressed: () => widget.scheduler.setTaskEnabled(id, !cfg.enabled),
-                                            icon: Icon(
-                                              cfg.enabled
-                                                  ? Icons.check_circle_rounded
-                                                  : Icons.radio_button_unchecked_rounded,
-                                              size: 20,
-                                              color: cfg.enabled ? const Color(0xFF3DDC97) : Colors.white38,
+                                          if (isSystemOnly)
+                                            const SizedBox(
+                                              width: 30,
+                                              height: 30,
+                                              child: Icon(Icons.settings_outlined, size: 18, color: kTomoeCyanSoft),
+                                            )
+                                          else
+                                            IconButton(
+                                              tooltip: cfg.enabled ? '点击关闭调度' : '点击开启调度',
+                                              visualDensity: VisualDensity.compact,
+                                              constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+                                              padding: EdgeInsets.zero,
+                                              onPressed: () => widget.scheduler.setTaskEnabled(id, !cfg.enabled),
+                                              icon: Icon(
+                                                cfg.enabled
+                                                    ? Icons.check_circle_rounded
+                                                    : Icons.radio_button_unchecked_rounded,
+                                                size: 20,
+                                                color: cfg.enabled ? const Color(0xFF3DDC97) : Colors.white38,
+                                              ),
                                             ),
-                                          ),
                                           const SizedBox(width: 8),
                                           Expanded(
                                             child: Wrap(
-                                              spacing: 8,
+                                              spacing: 7,
+                                              runSpacing: 4,
                                               crossAxisAlignment: WrapCrossAlignment.center,
                                               children: [
                                                 Text(
                                                   '${row['name']}',
                                                   style: TextStyle(
                                                     fontSize: 13.5,
-                                                    fontWeight: cfg.enabled ? FontWeight.w500 : FontWeight.w400,
-                                                    color: cfg.enabled ? Colors.white : Colors.white70,
+                                                    fontWeight: (cfg.enabled || isSystemOnly) ? FontWeight.w500 : FontWeight.w400,
+                                                    color: (cfg.enabled || isSystemOnly) ? Colors.white : Colors.white70,
                                                   ),
                                                 ),
                                                 Text(id, style: const TextStyle(fontSize: 11, color: Colors.white38)),
@@ -1881,10 +2209,53 @@ class _PlansState extends State<Plans> {
                                                       style: TextStyle(fontSize: 10, color: kTomoeCyanSoft),
                                                     ),
                                                   ),
+                                                if (hasSoul)
+                                                  Container(
+                                                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                                    decoration: BoxDecoration(
+                                                      color: soulOn ? const Color(0x283DDC97) : const Color(0x22F2C14E),
+                                                      borderRadius: BorderRadius.circular(4),
+                                                      border: Border.all(
+                                                        color: soulOn ? const Color(0x553DDC97) : const Color(0x44F2C14E),
+                                                      ),
+                                                    ),
+                                                    child: Text(
+                                                      soulOn && soulLabel.isNotEmpty ? '换御魂 · $soulLabel' : '可换御魂',
+                                                      style: TextStyle(
+                                                        fontSize: 10,
+                                                        color: soulOn ? const Color(0xFF3DDC97) : const Color(0xFFF2C14E),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                if (modeHighlights.isNotEmpty)
+                                                  Container(
+                                                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                                    decoration: BoxDecoration(
+                                                      color: const Color(0x16FFFFFF),
+                                                      borderRadius: BorderRadius.circular(4),
+                                                      border: Border.all(color: const Color(0x2AFFFFFF)),
+                                                    ),
+                                                    child: Text(
+                                                      modeHighlights.join(' · '),
+                                                      style: const TextStyle(fontSize: 10, color: Colors.white70),
+                                                    ),
+                                                  )
+                                                else if (grpCount > 0)
+                                                  Container(
+                                                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                                    decoration: BoxDecoration(
+                                                      color: const Color(0x14FFFFFF),
+                                                      borderRadius: BorderRadius.circular(4),
+                                                    ),
+                                                    child: Text(
+                                                      '$grpCount 组选项',
+                                                      style: const TextStyle(fontSize: 10, color: Colors.white54),
+                                                    ),
+                                                  ),
                                               ],
                                             ),
                                           ),
-                                          if (cfg.enabled)
+                                          if (!isSystemOnly && cfg.enabled)
                                             Padding(
                                               padding: const EdgeInsets.only(right: 8),
                                               child: Text(
@@ -1892,27 +2263,29 @@ class _PlansState extends State<Plans> {
                                                 style: const TextStyle(fontSize: 11.5, color: Colors.white60),
                                               ),
                                             ),
-                                          _oasxIconBtn(
-                                            Icons.flash_on_rounded,
-                                            '立即执行',
-                                            () {
-                                              widget.scheduler.quickRunTask(id);
-                                              _showToast('${row['name']} 已开启并提至队列中');
-                                            },
-                                            color: const Color(0xFFF2C14E),
-                                          ),
-                                          _oasxIconBtn(
-                                            Icons.schedule_rounded,
-                                            '立即等待',
-                                            () {
-                                              widget.scheduler.quickWaitTask(id);
-                                              _showToast('${row['name']} 已开启并排入下一周期');
-                                            },
-                                          ),
+                                          if (!isSystemOnly) ...[
+                                            _oasxIconBtn(
+                                              Icons.flash_on_rounded,
+                                              '立即执行',
+                                              _dispatchBusy
+                                                  ? null
+                                                  : () => unawaited(_runTaskNow(profile.name, id)),
+                                              color: const Color(0xFFF2C14E),
+                                            ),
+                                            _oasxIconBtn(
+                                              Icons.schedule_rounded,
+                                              '立即等待',
+                                              () {
+                                                widget.scheduler.quickWaitTask(id, profileName: profile.name);
+                                                _showToast('${row['name']} 已开启并排入下一周期');
+                                              },
+                                            ),
+                                          ],
                                           _oasxIconBtn(
                                             Icons.tune_rounded,
-                                            '编辑任务调度参数',
+                                            '编辑任务调度、换御魂与模式参数',
                                             () => _openTaskParams(id),
+                                            color: kTomoeCyanSoft,
                                           ),
                                         ],
                                       ),
@@ -1931,11 +2304,15 @@ class _PlansState extends State<Plans> {
     );
   }
 
-  /// Inline OASX `TaskParameterPanel` (`Scheduler` two-column ArgumentView layout).
+  /// Inline OASX `TaskParameterPanel` (`Scheduler` + all OAS task-specific parameter groups).
   Widget _buildParameterEditor() {
     final id = _editingTaskId!;
     final draft = _draftConfig!;
     final title = chineseTaskName(id);
+    final hasScheduler = id != 'Script' && id != 'GlobalGame';
+    final activeProfile = widget.scheduler.activeProfile.trim().isEmpty
+        ? 'tomoe1'
+        : widget.scheduler.activeProfile.trim();
 
     Widget argRow(String name, String desc, Widget control) => Padding(
           padding: const EdgeInsets.symmetric(vertical: 10),
@@ -1969,27 +2346,35 @@ class _PlansState extends State<Plans> {
               onPressed: () => setState(() {
                 _editingTaskId = null;
                 _draftConfig = null;
+                _oasConfigDirty = false;
               }),
               icon: const Icon(Icons.arrow_back_rounded),
             ),
             const SizedBox(width: 6),
             Expanded(
               child: Text(
-                '$title（$id） · 调度器参数',
+                hasScheduler ? '$title（$id） · 调度与任务参数' : '$title（$id） · 全局 / 脚本设置',
                 style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: Colors.white),
               ),
             ),
-            OutlinedButton(
-              onPressed: () => setState(() {
-                _draftConfig = TaskScheduleConfig.defaultFor(id);
-              }),
-              child: const Text('恢复默认', style: TextStyle(fontSize: 12)),
-            ),
+            if (hasScheduler)
+              OutlinedButton(
+                onPressed: () => setState(() {
+                  _draftConfig = TaskScheduleConfig.defaultFor(id);
+                }),
+                child: const Text('恢复默认', style: TextStyle(fontSize: 12)),
+              ),
             const SizedBox(width: 8),
             FilledButton.icon(
-              onPressed: _saveTaskParams,
-              icon: const Icon(Icons.save_outlined, size: 16),
-              label: const Text('保存参数', style: TextStyle(fontSize: 12)),
+              onPressed: _savingParams ? null : _saveTaskParams,
+              icon: _savingParams
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
+                    )
+                  : const Icon(Icons.save_outlined, size: 16),
+              label: Text(_oasConfigDirty ? '保存参数（有未保存改动）' : '保存参数', style: const TextStyle(fontSize: 12)),
             ),
           ],
         ),
@@ -2004,10 +2389,40 @@ class _PlansState extends State<Plans> {
             ),
             child: ListView(
               children: [
-                const Text(
-                  '调度器 (Scheduler)',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: kTomoeCyanSoft),
-                ),
+                if (hasScheduler) ...[
+                  const Text(
+                    '调度器 (Scheduler)',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: kTomoeCyanSoft),
+                  ),
+                if (id == 'KekkaiActivation' || id == 'KekkaiUtilize') ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                    decoration: BoxDecoration(
+                      color: kTomoeCyan.withValues(alpha: 0.10),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: kTomoeCyan.withValues(alpha: 0.28)),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Padding(
+                          padding: EdgeInsets.only(top: 1),
+                          child: Icon(Icons.auto_awesome_rounded, size: 15, color: kTomoeCyan),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            id == 'KekkaiActivation'
+                                ? '挂卡动态排程：每次执行后自动读取结界卡实际剩余时长并设定下次运行时间（不固定每天 08:00），且同步领取经验酒壶、体力食盒（饭盒）与结界经验。'
+                                : '蹭卡收益最大化：每 6 小时可蹭一次，自动扫描同区与跨区好友高星结界卡按收益最大化寄养并按实际倒计时排程，同时自动领取经验酒壶、体力食盒（饭盒）与寄养/结界经验。',
+                            style: const TextStyle(fontSize: 12, color: Colors.white70, height: 1.4),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 const Divider(height: 20),
                 argRow(
                   '启用该功能',
@@ -2047,6 +2462,13 @@ class _PlansState extends State<Plans> {
                             label: const Text('1小时后', style: TextStyle(fontSize: 11)),
                             onPressed: () => setState(() => draft.nextRun = DateTime.now().add(const Duration(hours: 1))),
                           ),
+                          if (id == 'KekkaiUtilize')
+                            ActionChip(
+                              visualDensity: VisualDensity.compact,
+                              label: const Text('6小时后', style: TextStyle(fontSize: 11)),
+                              onPressed: () =>
+                                  setState(() => draft.nextRun = DateTime.now().add(const Duration(hours: 6))),
+                            ),
                           ActionChip(
                             visualDensity: VisualDensity.compact,
                             label: const Text('明早 08:00', style: TextStyle(fontSize: 11)),
@@ -2154,6 +2576,22 @@ class _PlansState extends State<Plans> {
                         ),
                     ],
                   ),
+                ),
+                const SizedBox(height: 18),
+                ],
+                OasTaskConfigSection(
+                  key: _oasConfigKey,
+                  api: widget.api,
+                  taskId: id,
+                  profile: activeProfile,
+                  includeScheduler: false,
+                  showOwnSaveBar: false,
+                  onDirtyChanged: (d) {
+                    if (mounted && _oasConfigDirty != d) {
+                      setState(() => _oasConfigDirty = d);
+                    }
+                  },
+                  onSaved: (_) => unawaited(_loadOasConfigSummary(force: true)),
                 ),
               ],
             ),
@@ -2349,12 +2787,11 @@ class _PlansState extends State<Plans> {
                       label: const Text('排入队列', style: TextStyle(fontSize: 12)),
                     ),
                     const SizedBox(width: 8),
-                    if (widget.onPrepare != null)
-                      FilledButton.tonalIcon(
-                        onPressed: () => _sendQueueToExecutor(flow.tasks, flow.name),
-                        icon: const Icon(Icons.play_circle_outline_rounded, size: 16),
-                        label: const Text('载入任务中心', style: TextStyle(fontSize: 12)),
-                      ),
+                    FilledButton.tonalIcon(
+                      onPressed: _dispatchBusy ? null : () => unawaited(_runFlowNow(flow)),
+                      icon: const Icon(Icons.play_arrow_rounded, size: 16),
+                      label: const Text('立即执行流程', style: TextStyle(fontSize: 12)),
+                    ),
                     const SizedBox(width: 4),
                     IconButton(
                       tooltip: '编辑流程',

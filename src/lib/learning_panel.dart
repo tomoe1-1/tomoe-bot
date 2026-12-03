@@ -1456,7 +1456,7 @@ class LearningPanelState extends State<LearningPanel> {
                 const SizedBox(height: 6),
                 Text(
                   '推荐优先强化的薄弱/缺数据任务：${recWeak.isNotEmpty ? recWeak.join('、') : '加载中…'}。'
-                  '启动后将由当前配置的大模型 API（$activeTeacherModel）审查 OAS 动作链，生成教学轨迹并训练 Liquid CfC 小模型权重。',
+                  '启动后将由当前配置的大模型 API（$activeTeacherModel）审查动作链，生成教学轨迹并训练 Liquid CfC 小模型权重。',
                   style: const TextStyle(fontSize: 12, color: Colors.white60, height: 1.45),
                 ),
                 const SizedBox(height: 10),
