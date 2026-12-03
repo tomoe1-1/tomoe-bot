@@ -309,6 +309,9 @@ class BotApi {
   Future<Map<String, dynamic>> abandonGoal(String goalId) =>
       control('goals/${Uri.encodeComponent(goalId)}/abandon', <String, dynamic>{});
 
+  Future<Map<String, dynamic>> clearGoal(String goalId) =>
+      control('goals/${Uri.encodeComponent(goalId)}/clear', <String, dynamic>{});
+
   // --- tomoe-ai 训练飞轮 & 自动学习闭环（阶段一至阶段六，全部只读或显式确认门控）---
 
   Future<Map<String, dynamic>> trainStatus() => control('train/status');

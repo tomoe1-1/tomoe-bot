@@ -20,8 +20,12 @@ class MockApi extends BotApi {
     if(path.endsWith('/pause')){
       goal={...goal!,'state':'pausing','reason':'等待在途动作退出'};return {'goal':goal};
     }
+    if(path.endsWith('/clear')){
+      goal=null;
+      return {'ok':true,'goal':null,'goals':<String,dynamic>{},'executed':false,'completed':false};
+    }
     if(path.endsWith('/reconcile'))return {'read_only':true,'state_unchanged':true,'executed':false,'verification':{'state':'needs_verification','historical':true,'partial':true,'reason':'历史计数不是当前完成证明'}};
-    if(path=='goals/current')return {'goal':goal};
+    if(path=='goals/current'||path.startsWith('goals/current?'))return {'goal':goal,'goals':goal==null?<String,dynamic>{}:{'${goal!['config']??'tomoe1'}':goal}};
     throw StateError('Unexpected endpoint $path');
   }
 }
@@ -59,6 +63,73 @@ void main(){
     api.offline=true;await key.currentState!.load();await tester.pump();
     expect(find.textContaining('连接/回执待核实'),findsOneWidget);
     expect(find.textContaining('缓存不是实时状态'),findsOneWidget);
+    await tester.pumpWidget(const SizedBox());api.close();
+  });
+
+  testWidgets('clear goal button clears abandoned goal immediately and resets panel',(tester)async{
+    tester.view.physicalSize=const Size(1280,800);
+    tester.view.devicePixelRatio=1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final api=MockApi();
+    api.goal={'id':'g-ab','config':'tomoe2','state':'abandoned','name':'全部已支持阴阳师任务','steps':['AreaBoss'],'index':0,'reason':'未完成搁置，不是完成'};
+    Map<String,dynamic>? notifiedGoal={'sentinel':true};
+    Map<String,Map<String,dynamic>>? notifiedAll;
+    await tester.pumpWidget(MaterialApp(home:Scaffold(body:GoalPanel(
+      api:api,
+      activeProfile:'tomoe2',
+      onGoalChanged:(g)=>notifiedGoal=g,
+      onAllGoalsChanged:(all)=>notifiedAll=all,
+    ))));
+    await tester.pump();
+    expect(find.text('清空目标'),findsOneWidget);
+    expect(find.textContaining('已未完成搁置'),findsOneWidget);
+
+    await tester.tap(find.text('清空目标'));
+    await tester.pumpAndSettle();
+
+    expect(api.calls.contains('goals/g-ab/clear'),isTrue);
+    expect(api.calls.any((p)=>p.endsWith('/resume')||p.endsWith('/start')),isFalse);
+    expect(notifiedGoal,isNull);
+    expect(notifiedAll,isEmpty);
+    expect(find.textContaining('暂无目标，在下方勾选任务并保存后即可确认执行'),findsOneWidget);
+    await tester.pumpWidget(const SizedBox());api.close();
+  });
+
+  testWidgets('clear goal confirms non-terminal goal and stays disabled while active',(tester)async{
+    tester.view.physicalSize=const Size(1280,800);
+    tester.view.devicePixelRatio=1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final api=MockApi();
+    api.goal={'id':'g-run','config':'tomoe1','state':'running','name':'运行中目标','steps':['AreaBoss'],'index':0,'reason':'执行中'};
+    final key=GlobalKey<GoalPanelState>();
+    await tester.pumpWidget(MaterialApp(home:Scaffold(body:GoalPanel(key:key,api:api))));
+    await tester.pump();
+
+    // Active goal cannot be cleared
+    await tester.tap(find.text('清空目标'));
+    await tester.pump();
+    expect(api.calls.any((p)=>p.endsWith('/clear')),isFalse);
+
+    // Paused goal requires confirmation
+    api.goal={'id':'g-pause','config':'tomoe1','state':'paused','name':'待确认目标','steps':['AreaBoss'],'index':0,'reason':'目标已保存'};
+    await key.currentState!.load();
+    await tester.pump();
+    await tester.tap(find.text('清空目标'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('清空任务目标'),findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(api.calls.any((p)=>p.endsWith('/clear')),isFalse);
+    expect(key.currentState!.goal?['id'],'g-pause');
+
+    await tester.tap(find.text('清空目标'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认清空'));
+    await tester.pumpAndSettle();
+    expect(api.calls.contains('goals/g-pause/clear'),isTrue);
+    expect(key.currentState!.goal,isNull);
     await tester.pumpWidget(const SizedBox());api.close();
   });
 }

@@ -141,8 +141,11 @@ class GoalPanelState extends State<GoalPanel> {
       final data = await widget.api.control(endpoint);
       if (mounted) {
         Map<String, dynamic>? next;
-        if (data['goals'] is Map && (data['goals'] as Map)[prof] is Map) {
-          next = Map<String, dynamic>.from((data['goals'] as Map)[prof] as Map);
+        if (data['goals'] is Map) {
+          final rawForProf = (data['goals'] as Map)[prof];
+          if (rawForProf is Map) {
+            next = Map<String, dynamic>.from(rawForProf);
+          }
         } else if (data['goal'] is Map) {
           next = Map<String, dynamic>.from(data['goal'] as Map);
         }
@@ -251,6 +254,56 @@ class GoalPanelState extends State<GoalPanel> {
       }
     } catch (e) {
       if (mounted) setState(() => error = '未完成搁置失败：$e');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> clearGoal() async {
+    if (busy || goal == null) return;
+    final current = goal!;
+    final id = '${current['id'] ?? ''}'.trim();
+    if (id.isEmpty) return;
+    final state = '${current['state'] ?? ''}';
+    if (['running', 'pausing', 'dispatching'].contains(state)) return;
+    final goalProfile = '${current['config'] ?? _effectiveProfile}'.trim().isEmpty
+        ? _effectiveProfile
+        : '${current['config'] ?? _effectiveProfile}'.trim();
+    final isTerminal = state == 'abandoned' || state == 'completed';
+    if (!isTerminal) {
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: Text('清空任务目标（$goalProfile）'),
+          content: Text(
+            '目标：${current['name'] ?? ''}\n'
+            '当前状态：${goalStateLabel(state)}\n'
+            '清空后将移除该窗口的当前任务目标显示，不会标记完成，也不会操作游戏。',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')),
+            FilledButton.tonal(onPressed: () => Navigator.pop(c, true), child: const Text('确认清空')),
+          ],
+        ),
+      );
+      if (accepted != true || !mounted) return;
+    }
+    setState(() => busy = true);
+    try {
+      final data = await widget.api.control('goals/${Uri.encodeComponent(id)}/clear', {});
+      if (mounted) {
+        setState(() {
+          goal = null;
+          reconciliation = null;
+          receiptError = '';
+          _showDetails = false;
+          error = '';
+        });
+        _emitAllGoalsFrom(data);
+        widget.onGoalChanged?.call(null);
+      }
+    } catch (e) {
+      if (mounted) setState(() => error = '清空任务目标失败：$e');
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -492,6 +545,40 @@ class GoalPanelState extends State<GoalPanel> {
             busy ? null : () => toggleAutoRun(true),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildClearButton(Map<String, dynamic>? g, String state) {
+    final isActiveRun = ['running', 'pausing', 'dispatching'].contains(state);
+    final canClear = g != null && !isActiveRun;
+    final enabled = canClear && !busy && error.isEmpty;
+    final tooltipMsg = g == null
+        ? '当前暂无可清空的任务目标'
+        : isActiveRun
+            ? '目标执行或停止中，请先暂停后再清空'
+            : '清空当前窗口的任务目标（不会操作游戏）';
+    return Tooltip(
+      message: tooltipMsg,
+      child: SizedBox(
+        height: 30,
+        child: OutlinedButton.icon(
+          style: OutlinedButton.styleFrom(
+            backgroundColor: enabled ? const Color(0x66080B10) : Colors.transparent,
+            foregroundColor: Colors.white70,
+            disabledForegroundColor: Colors.white30,
+            side: BorderSide(
+              color: enabled ? kTomoeLine : Colors.white.withValues(alpha: 0.08),
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+            minimumSize: const Size(0, 30),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          onPressed: enabled ? clearGoal : null,
+          icon: const Icon(Icons.delete_outline_rounded, size: 14.5),
+          label: const Text('清空目标', style: TextStyle(fontSize: 11.5)),
+        ),
       ),
     );
   }
@@ -774,6 +861,7 @@ class GoalPanelState extends State<GoalPanel> {
       runSpacing: 6,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
+        _buildClearButton(g, state),
         _buildModeSwitch(),
         Tooltip(
           message: '刷新目标回执',

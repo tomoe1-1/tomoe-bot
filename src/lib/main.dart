@@ -378,7 +378,7 @@ class _WorkbenchState extends State<Workbench> {
           final maxCap = (allGoalsResp['max_concurrent_runs'] as num?)?.toInt();
           if (maxCap != null && maxCap > 0) maxConcurrentRuns = maxCap;
           final activeProf = oasxScheduler.activeProfile.isEmpty ? 'tomoe1' : oasxScheduler.activeProfile;
-          if (parsedGoals.containsKey(activeProf)) {
+          if (allGoalsResp['goals'] is Map) {
             currentGoal = parsedGoals[activeProf];
           }
         }
@@ -603,9 +603,7 @@ class _WorkbenchState extends State<Workbench> {
       oasxScheduler.selectProfile(clean);
     }
     setState(() {
-      if (windowGoals.containsKey(clean)) {
-        currentGoal = windowGoals[clean];
-      }
+      currentGoal = windowGoals[clean];
     });
     unawaited(_refreshOasTaskConfigSummary(clean));
   }
