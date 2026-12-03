@@ -2514,8 +2514,11 @@ class _WorkbenchState extends State<Workbench> {
     final ocrReady = ocrHealth['ok'] == true || ocrCap['integrated'] == true || health['ocr_integrated'] == true;
     final ocrVer = '${ocrHealth['ocr_version'] ?? ocrCap['ocr_version'] ?? health['ocr_version'] ?? 'PP-OCRv6'}';
     final cvVer = '${ocrHealth['opencv_version'] ?? ocrCap['opencv_version'] ?? health['opencv_version'] ?? ''}';
-    final pendingRestart = updateStatus['pending_restart_update'] is Map
-        ? updateStatus['pending_restart_update'] as Map
+    final rawPendingRestart = updateStatus['pending_restart_update'];
+    final pendingRestart = rawPendingRestart is Map &&
+            ('${rawPendingRestart['target_version'] ?? ''}'.trim().isNotEmpty ||
+                (rawPendingRestart['files'] is List && (rawPendingRestart['files'] as List).isNotEmpty))
+        ? rawPendingRestart
         : null;
     final lastUpdCheck = updateStatus['last_check'] is Map ? updateStatus['last_check'] as Map : null;
     final hasRemoteUpdate = lastUpdCheck?['has_update'] == true && lastUpdCheck?['latest'] is Map;

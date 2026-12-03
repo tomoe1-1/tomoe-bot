@@ -1292,6 +1292,10 @@ class GoalPanelState extends State<GoalPanel> {
                           minimumSize: const Size(0, 28),
                           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         );
+                        final failedErr = '${verification?['reported_error'] ?? lastStats?['error'] ?? ''}'.trim();
+                        final failedMsg = failedErr.isNotEmpty
+                            ? '执行失败：${failedErr.length > 72 ? '${failedErr.substring(0, 72)}…' : failedErr}'
+                            : '执行失败，请核实画面后重跑或搁置';
                         return _buildNoticeBar(
                           color: noticeColor,
                           icon: isBadReason || state == 'failed' || state == 'blocked'
@@ -1301,7 +1305,7 @@ class GoalPanelState extends State<GoalPanel> {
                               ? (isBadReason && reasonCn.isNotEmpty
                                   ? '未通过终态验收，请核实模拟器画面后重跑或搁置'
                                   : '待人工核实画面，确认正常后可解锁继续')
-                              : (state == 'failed' ? '执行失败，请核实画面后重跑或搁置' : '当前步骤受阻，请核实后处理'),
+                              : (state == 'failed' ? failedMsg : '当前步骤受阻，请核实后处理'),
                           actions: [
                             SizedBox(
                               height: 28,

@@ -2135,7 +2135,10 @@ class LearningPanelState extends State<LearningPanel> {
                     _kv('可回滚备份', '${backups.length} 份'),
                   ],
                 ),
-                if (updateStatusData['pending_restart_update'] is Map) ...[
+                if (updateStatusData['pending_restart_update'] is Map &&
+                    ('${(updateStatusData['pending_restart_update'] as Map)['target_version'] ?? ''}'.trim().isNotEmpty ||
+                        ((updateStatusData['pending_restart_update'] as Map)['files'] is List &&
+                            ((updateStatusData['pending_restart_update'] as Map)['files'] as List).isNotEmpty))) ...[
                   const SizedBox(height: 10),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),

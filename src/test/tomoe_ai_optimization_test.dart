@@ -648,6 +648,39 @@ void main() {
       await tester.pumpWidget(const SizedBox());
       api.close();
     });
+
+    testWidgets('translates interrupted reason and surfaces failure error in goal panel', (tester) async {
+      final api = _Phase5MockApi();
+      api.goal = {
+        'id': 'g-ab-fail',
+        'run_id': '8ee39c27',
+        'state': 'failed',
+        'name': '地域鬼王',
+        'steps': ['AreaBoss'],
+        'index': 0,
+        'reason': '执行失败',
+        'last_verification': {
+          'state': 'failed',
+          'reported_reason': 'interrupted',
+          'reported_error': 'RequestHumanTakeover: 设备初始化失败',
+        },
+        'last_result': {
+          'id': '8ee39c27',
+          'status': 'error',
+          'reason': 'interrupted',
+          'stats': {
+            'reason': 'interrupted',
+            'error': 'RequestHumanTakeover: 设备初始化失败',
+          },
+        },
+      };
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: GoalPanel(api: api))));
+      await tester.pump();
+      expect(find.textContaining('终态结果：执行异常中断'), findsOneWidget);
+      expect(find.textContaining('执行失败：RequestHumanTakeover: 设备初始化失败'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      api.close();
+    });
   });
 
   group('Workbench auto-Chinese fallback', () {
