@@ -766,4 +766,165 @@ void main() {
     api.close();
     await tester.runAsync(() => folder.delete(recursive: true));
   });
+
+  test('failed task nextRetry stays anchored to finished timestamp and scheduled nextRun across polls', () {
+    final ctrl = OasxSchedulerController();
+    ctrl.selectProfile('tomoe2');
+    ctrl.setPower('tomoe2', true);
+
+    final failedAt = DateTime(2026, 12, 4, 15, 35, 49);
+    final failedEpoch = failedAt.millisecondsSinceEpoch / 1000.0;
+    final expectedRetry = DateTime(2026, 12, 4, 16, 5, 49);
+
+    final cfg = ctrl.profiles['tomoe2']!.configFor('AreaBoss', now: failedAt)
+      ..enabled = true
+      ..failureInterval = '00 00:30:00'
+      ..nextRun = DateTime(2026, 12, 4, 15, 0, 0);
+
+    final statusPayload = <String, dynamic>{
+      'runs': [
+        {
+          'id': 'run_fail_1',
+          'task': 'AreaBoss',
+          'name': '地域鬼王',
+          'config': 'tomoe2',
+          'status': 'error',
+          'started': failedEpoch - 60,
+          'finished': failedEpoch,
+          'stats': {'error': 'timeout waiting battle'},
+        },
+      ],
+    };
+
+    // Repeated polls at later wall-clock times must NOT drift nextRetry forward.
+    final snap1 = ctrl.snapshotFor(
+      profileName: 'tomoe2',
+      status: statusPayload,
+      now: DateTime(2026, 12, 4, 15, 36, 10),
+    );
+    final snap2 = ctrl.snapshotFor(
+      profileName: 'tomoe2',
+      status: statusPayload,
+      now: DateTime(2026, 12, 4, 15, 37, 52),
+    );
+    final snap3 = ctrl.snapshotFor(
+      profileName: 'tomoe2',
+      status: statusPayload,
+      now: DateTime(2026, 12, 4, 15, 55, 0),
+    );
+    expect(snap1.failedTasks.length, 1);
+    expect(snap1.failedTasks.single.failedAt, failedAt);
+    expect(snap1.failedTasks.single.nextRetry, expectedRetry);
+    expect(snap1.failedTasks.single.autoRetryScheduled, isTrue);
+    expect(snap2.failedTasks.single.nextRetry, expectedRetry);
+    expect(snap3.failedTasks.single.nextRetry, expectedRetry);
+
+    // reconcileWithRuns also anchors cfg.nextRun on finished + failureInterval even if observed later.
+    ctrl.recordDispatchedRun('tomoe2', 'AreaBoss', 'run_fail_1', now: failedAt.subtract(const Duration(minutes: 1)));
+    ctrl.reconcileWithRuns(
+      List<Map<String, dynamic>>.from(statusPayload['runs'] as List),
+      now: DateTime(2026, 12, 4, 15, 38, 0),
+    );
+    expect(cfg.nextRun, expectedRetry);
+
+    // Manual edit to task nextRun is reflected cleanly and does not drift.
+    final manualRetry = DateTime(2026, 12, 4, 16, 45, 0);
+    ctrl.setTaskNextRun('AreaBoss', manualRetry, profileName: 'tomoe2');
+    final snapManual = ctrl.snapshotFor(
+      profileName: 'tomoe2',
+      status: statusPayload,
+      now: DateTime(2026, 12, 4, 15, 50, 0),
+    );
+    expect(snapManual.failedTasks.single.nextRetry, manualRetry);
+
+    // When scheduler power is off, autoRetryScheduled becomes false while failedAt remains fixed.
+    ctrl.setPower('tomoe2', false);
+    final snapOff = ctrl.snapshotFor(
+      profileName: 'tomoe2',
+      status: statusPayload,
+      now: DateTime(2026, 12, 4, 15, 59, 0),
+    );
+    expect(snapOff.failedTasks.single.autoRetryScheduled, isFalse);
+    expect(snapOff.failedTasks.single.failedAt, failedAt);
+
+    // Missing finished/started timestamps must never fabricate a drifting now + 30m retry time.
+    ctrl.profiles['tomoe2']!.configFor('Pets', now: failedAt).enabled = false;
+    final noTsPayload = <String, dynamic>{
+      'runs': [
+        {
+          'id': 'run_nots_1',
+          'task': 'Pets',
+          'name': '宠物',
+          'config': 'tomoe2',
+          'status': 'blocked',
+          'stats': {'blocking_reason': 'abstain'},
+        },
+      ],
+    };
+    final snapNoTs1 = ctrl.snapshotFor(profileName: 'tomoe2', status: noTsPayload, now: DateTime(2026, 12, 4, 15, 40, 0));
+    final snapNoTs2 = ctrl.snapshotFor(profileName: 'tomoe2', status: noTsPayload, now: DateTime(2026, 12, 4, 15, 50, 0));
+    expect(snapNoTs1.failedTasks.single.nextRetry, isNull);
+    expect(snapNoTs2.failedTasks.single.nextRetry, isNull);
+
+    ctrl.dispose();
+  });
+
+  testWidgets('Plans failed card shows fixed retry time when scheduled and failedAt when scheduler is off', (tester) async {
+    tester.view.physicalSize = const Size(1360, 920);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final api = _OasxMockApi();
+    final scheduler = OasxSchedulerController();
+    scheduler.selectProfile('tomoe2');
+    final failedAt = DateTime(2026, 12, 4, 15, 35, 49);
+    final failedEpoch = failedAt.millisecondsSinceEpoch / 1000.0;
+    scheduler.profiles['tomoe2']!.configFor('AreaBoss', now: failedAt)
+      ..enabled = true
+      ..failureInterval = '00 00:30:00'
+      ..nextRun = DateTime(2026, 12, 4, 16, 5, 49);
+
+    final statusPayload = <String, dynamic>{
+      'runs': [
+        {
+          'id': 'run_ui_fail',
+          'task': 'AreaBoss',
+          'name': '地域鬼王',
+          'config': 'tomoe2',
+          'status': 'error',
+          'started': failedEpoch - 45,
+          'finished': failedEpoch,
+          'stats': {'error': 'timeout'},
+        },
+      ],
+    };
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Plans(
+          api: api,
+          status: statusPayload,
+          tasks: const [
+            {'task': 'AreaBoss', 'name': '地域鬼王', 'group': '日常任务', 'supported': true},
+          ],
+          scheduler: scheduler,
+          active: true,
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    // Scheduler power is initially OFF -> displays fixed failedAt with 未开调度.
+    expect(find.text('地域鬼王  ·  失败于 2026-12-04 15:35:49（未开调度）'), findsOneWidget);
+
+    // Turn scheduler power ON -> displays fixed nextRetry anchored to finished + 30m.
+    scheduler.setPower('tomoe2', true);
+    await tester.pumpAndSettle();
+    expect(find.text('地域鬼王  ·  计划重试 2026-12-04 16:05:49'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    scheduler.dispose();
+    api.close();
+  });
 }

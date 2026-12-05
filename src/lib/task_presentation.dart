@@ -101,6 +101,15 @@ String terminalReasonLabel(String? reason) {
     'battle_settled': '战斗胜利已结算',
     'area_boss_completed': '地域鬼王已击败并回庭院',
     'area_boss_already_done_returned': '地域鬼王今日此前已清',
+    'wanted_quests_completed': '悬赏封印已全部完成',
+    'wanted_unfinished': '悬赏封印仍有未完成项',
+    'wanted_unrevealed_mystery': '仅剩未解锁神秘妖怪',
+    'wanted_seal_not_found': '庭院未检测到悬赏封印入口',
+    'wanted_budget_courtyard_return': '达到步数上限已安全回庭院（悬赏未全清）',
+    'daily_trifles_completed': '每日琐事已全部完成',
+    'daily_trifles_incomplete': '每日琐事仍有未完成子项',
+    'weekly_purchase_completed': '每周购买已全部完成',
+    'weekly_purchase_incomplete': '每周购买仍有未完成商店',
     'hung': '寄养状态已确认',
     'harvested': '结界经验已收获',
     'fed': '小猫咪已喂食',
@@ -148,9 +157,14 @@ String terminalReasonLabel(String? reason) {
 bool isUnconfirmedOrFailureReason(String? reason) {
   final low = (reason ?? '').trim().toLowerCase();
   if (low.isEmpty) return false;
+  if (low == 'progress') return true;
   const bad = [
     'activation_unconfirmed',
     'utilize_failed',
+    'wanted_unfinished',
+    'wanted_seal_not_found',
+    'wanted_budget_courtyard_return',
+    'time_budget_courtyard_return',
     'no_card_available',
     'no_cards',
     'enter_not_landed',

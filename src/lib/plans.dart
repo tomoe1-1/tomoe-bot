@@ -1782,7 +1782,9 @@ class _PlansState extends State<Plans> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  '${f.chineseName}  ·  计划重试 ${formatOasxDateTime(f.nextRetry)}',
+                                  _formatFailedHeader(snap.powerEnabled, f),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
                                 ),
                                 Text(
@@ -1823,6 +1825,20 @@ class _PlansState extends State<Plans> {
         ),
       ],
     );
+  }
+
+  String _formatFailedHeader(bool powerEnabled, OasxFailedRowData f) {
+    if (f.autoRetryScheduled && f.nextRetry != null) {
+      return '${f.chineseName}  ·  计划重试 ${formatOasxDateTime(f.nextRetry!)}';
+    }
+    if (f.failedAt != null) {
+      final suffix = !powerEnabled ? '未开调度' : '任务未启用';
+      return '${f.chineseName}  ·  失败于 ${formatOasxDateTime(f.failedAt!)}（$suffix）';
+    }
+    if (f.nextRetry != null) {
+      return '${f.chineseName}  ·  计划重试 ${formatOasxDateTime(f.nextRetry!)}';
+    }
+    return '${f.chineseName}  ·  执行失败';
   }
 
   Widget _bucketBadge(String label, int count, Color color) => Container(

@@ -89,6 +89,27 @@ DateTime? tryParseOasxDateTime(String? raw) {
   return DateTime.tryParse(normalized)?.toLocal();
 }
 
+/// Parses a backend run timestamp (`finished` / `started`), supporting Unix epoch seconds (or ms) and ISO/OASX strings.
+DateTime? tryParseRunTimestamp(dynamic raw) {
+  if (raw is num) {
+    final v = raw.toDouble();
+    if (!v.isFinite || v <= 0) return null;
+    final ms = v > 1e12 ? v.round() : (v * 1000).round();
+    return DateTime.fromMillisecondsSinceEpoch(ms);
+  }
+  if (raw is String) {
+    final s = raw.trim();
+    if (s.isEmpty) return null;
+    final asNum = double.tryParse(s);
+    if (asNum != null && asNum.isFinite && asNum > 0) {
+      final ms = asNum > 1e12 ? asNum.round() : (asNum * 1000).round();
+      return DateTime.fromMillisecondsSinceEpoch(ms);
+    }
+    return tryParseOasxDateTime(s);
+  }
+  return null;
+}
+
 /// Parses OASX `DD HH:MM:SS` time delta string into a [Duration].
 Duration parseOasxTimeDelta(String raw, {Duration fallback = const Duration(days: 1)}) {
   final s = raw.trim();
@@ -454,14 +475,18 @@ class OasxFailedRowData {
   final String taskId;
   final String chineseName;
   final String reason;
-  final DateTime nextRetry;
+  final DateTime? failedAt;
+  final DateTime? nextRetry;
+  final bool autoRetryScheduled;
 
   const OasxFailedRowData({
     required this.runId,
     required this.taskId,
     required this.chineseName,
     required this.reason,
-    required this.nextRetry,
+    this.failedAt,
+    this.nextRetry,
+    this.autoRetryScheduled = true,
   });
 }
 
@@ -821,10 +846,7 @@ class OasxSchedulerController extends ChangeNotifier {
       if (cfg.lastSyncedRunId == runId || appliedDynamicRunIds.contains(applyKey)) continue;
 
       final stats = r['stats'] is Map ? Map<String, dynamic>.from(r['stats'] as Map) : const <String, dynamic>{};
-      final finishedEpoch = (r['finished'] as num?)?.toDouble();
-      final refTime = finishedEpoch != null
-          ? DateTime.fromMillisecondsSinceEpoch((finishedEpoch * 1000).round())
-          : (now ?? DateTime.now());
+      final refTime = tryParseRunTimestamp(r['finished']) ?? (now ?? DateTime.now());
 
       Duration? remDur;
       String remText = '';
@@ -1286,18 +1308,35 @@ class OasxSchedulerController extends ChangeNotifier {
       if (p == null) continue;
       final cfg = p.configFor(tracked.taskId, now: ref);
       if (st == 'done' || st == 'finished') {
+        final stats = r['stats'] is Map ? Map<String, dynamic>.from(r['stats'] as Map) : const <String, dynamic>{};
+        final rawReason = '${stats['reason'] ?? r['reason'] ?? ''}'.trim();
+        final explicitIncomplete = stats['task_completed'] == false &&
+            const ['WantedQuests', 'DailyTrifles', 'WeeklyPurchase'].contains(tracked.taskId) &&
+            rawReason != 'wanted_unrevealed_mystery';
+        final incomplete = isUnconfirmedOrFailureReason(rawReason) || explicitIncomplete;
         final hasFreshDynamic = cfg.lastSyncedRunId == tracked.runId && cfg.nextRun.isAfter(ref);
-        if (!hasFreshDynamic) {
-          cfg.nextRun = cfg.computeNextWaitTime(from: ref);
+        if (incomplete) {
+          if (!hasFreshDynamic) {
+            final endedAt = tryParseRunTimestamp(r['finished']) ?? tryParseRunTimestamp(r['started']) ?? ref;
+            cfg.nextRun = endedAt.add(parseOasxTimeDelta(cfg.failureInterval, fallback: const Duration(minutes: 30)));
+          }
+          final cnReason = terminalReasonLabel(rawReason);
+          lastDispatchNotice[prof] =
+              '${chineseTaskName(tracked.taskId)} 未完成${cnReason.isNotEmpty ? '（$cnReason）' : ''}，下次重试 ${formatOasxShortNextTime(cfg.nextRun, now: ref)}';
+        } else {
+          if (!hasFreshDynamic) {
+            cfg.nextRun = cfg.computeNextWaitTime(from: ref);
+          }
+          lastDispatchNotice[prof] =
+              '${chineseTaskName(tracked.taskId)} 已完成，下次 ${formatOasxShortNextTime(cfg.nextRun, now: ref)}';
         }
-        lastDispatchNotice[prof] =
-            '${chineseTaskName(tracked.taskId)} 已完成，下次 ${formatOasxShortNextTime(cfg.nextRun, now: ref)}';
       } else if (st == 'stopped') {
         p.powerEnabled = false;
         priorityJumpTask.remove(prof);
         lastDispatchNotice[prof] = '${chineseTaskName(tracked.taskId)} 已停止，自动调度已暂停';
       } else {
-        cfg.nextRun = ref.add(parseOasxTimeDelta(cfg.failureInterval, fallback: const Duration(minutes: 30)));
+        final failedAt = tryParseRunTimestamp(r['finished']) ?? tryParseRunTimestamp(r['started']) ?? ref;
+        cfg.nextRun = failedAt.add(parseOasxTimeDelta(cfg.failureInterval, fallback: const Duration(minutes: 30)));
         lastDispatchNotice[prof] = '${chineseTaskName(tracked.taskId)} 执行异常，已推迟等待重试';
       }
     }
@@ -1674,15 +1713,31 @@ class OasxSchedulerController extends ChangeNotifier {
       final st = '${r['status'] ?? ''}';
       final rid = '${r['id'] ?? tid}';
       if (const ['error', 'blocked'].contains(st) && !p.dismissedFailedRunIds.contains(rid)) {
-        final taskCfg = p.configFor(tid, now: ref);
+        final existingCfg = p.tasks[tid];
+        final taskCfg = existingCfg ?? TaskScheduleConfig.defaultFor(tid, now: ref, defaultProfile: p.name == 'tomoe1');
         final errText = '${(r['stats'] as Map?)?['error'] ?? (r['stats'] as Map?)?['blocking_reason'] ?? runStatusLabel(st)}';
         final firstLine = errText.split('\n').first.trim();
+        final failedAt = tryParseRunTimestamp(r['finished']) ?? tryParseRunTimestamp(r['started']);
+        final retryDelta = parseOasxTimeDelta(taskCfg.failureInterval, fallback: const Duration(minutes: 30));
+        final hasScheduledNext = existingCfg != null && existingCfg.enabled;
+        final DateTime? nextRetry;
+        if (hasScheduledNext && failedAt != null && existingCfg.nextRun.isAfter(failedAt)) {
+          nextRetry = existingCfg.nextRun;
+        } else if (failedAt != null) {
+          nextRetry = failedAt.add(retryDelta);
+        } else if (hasScheduledNext) {
+          nextRetry = existingCfg.nextRun;
+        } else {
+          nextRetry = null;
+        }
         failedRows.add(OasxFailedRowData(
           runId: rid,
           taskId: tid,
           chineseName: '${r['name'] ?? chineseTaskName(tid)}',
           reason: firstLine.length > 56 ? '${firstLine.substring(0, 56)}…' : firstLine,
-          nextRetry: ref.add(parseOasxTimeDelta(taskCfg.failureInterval, fallback: const Duration(minutes: 30))),
+          failedAt: failedAt,
+          nextRetry: nextRetry,
+          autoRetryScheduled: p.powerEnabled && hasScheduledNext,
         ));
       }
     }
