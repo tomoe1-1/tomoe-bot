@@ -305,7 +305,7 @@ class FlowPresetModel {
     required this.id,
     required this.name,
     required this.tasks,
-    this.profiles = const ['tomoe1'],
+    this.profiles = const [],
     this.note = '',
     this.builtin = false,
   });
@@ -323,7 +323,7 @@ class FlowPresetModel {
         id: '${json['id'] ?? ''}',
         name: '${json['name'] ?? json['instruction'] ?? json['id'] ?? '预设流程'}',
         tasks: (json['tasks'] as List? ?? json['steps'] as List? ?? []).map((e) => '$e').where((s) => s.isNotEmpty).toList(),
-        profiles: (json['profiles'] as List? ?? const ['tomoe1']).map((e) => '$e').toList(),
+        profiles: (json['profiles'] as List? ?? const []).map((e) => '$e').where((s) => s.trim().isNotEmpty).toList(),
         note: '${json['note'] ?? ''}',
         builtin: json['builtin'] == true,
       );
@@ -395,10 +395,10 @@ class ScriptProfileSchedule {
   })  : tasks = tasks ?? <String, TaskScheduleConfig>{},
         dismissedFailedRunIds = dismissedFailedRunIds ?? <String>{};
 
-  TaskScheduleConfig configFor(String taskId, {DateTime? now}) {
+  TaskScheduleConfig configFor(String taskId, {DateTime? now, bool defaultProfile = true}) {
     return tasks.putIfAbsent(
       taskId,
-      () => TaskScheduleConfig.defaultFor(taskId, now: now, defaultProfile: name == 'tomoe1'),
+      () => TaskScheduleConfig.defaultFor(taskId, now: now, defaultProfile: defaultProfile),
     );
   }
 
@@ -413,7 +413,7 @@ class ScriptProfileSchedule {
       };
 
   factory ScriptProfileSchedule.fromJson(Map<String, dynamic> json, {DateTime? now}) {
-    final name = '${json['name'] ?? 'tomoe1'}';
+    final name = '${json['name'] ?? ''}'.trim();
     final rawTasks = json['tasks'] as Map? ?? const {};
     final map = <String, TaskScheduleConfig>{};
     rawTasks.forEach((k, v) {
@@ -423,7 +423,7 @@ class ScriptProfileSchedule {
     });
     for (final id in taskLabels.keys) {
       if (id == 'GlobalGame') continue;
-      map.putIfAbsent(id, () => TaskScheduleConfig.defaultFor(id, now: now, defaultProfile: name == 'tomoe1'));
+      map.putIfAbsent(id, () => TaskScheduleConfig.defaultFor(id, now: now, defaultProfile: false));
     }
     return ScriptProfileSchedule(
       name: name,
@@ -436,11 +436,11 @@ class ScriptProfileSchedule {
     );
   }
 
-  factory ScriptProfileSchedule.seed(String name, {DateTime? now}) {
+  factory ScriptProfileSchedule.seed(String name, {DateTime? now, bool defaultProfile = true}) {
     final map = <String, TaskScheduleConfig>{};
     for (final id in taskLabels.keys) {
       if (id == 'GlobalGame') continue;
-      map[id] = TaskScheduleConfig.defaultFor(id, now: now, defaultProfile: name == 'tomoe1');
+      map[id] = TaskScheduleConfig.defaultFor(id, now: now, defaultProfile: defaultProfile);
     }
     return ScriptProfileSchedule(name: name, powerEnabled: false, scheduleRule: 'filter', tasks: map);
   }
@@ -536,9 +536,11 @@ class ScheduledRunRecord {
 
 /// Shared OASX-style scheduler controller for both the top status strip and the `流程与定时` workbench.
 class OasxSchedulerController extends ChangeNotifier {
+  static const Set<String> legacySeedProfileNames = {'tomoe1', 'tomoe2'};
+
   final File? storageFile;
   final Map<String, ScriptProfileSchedule> profiles = <String, ScriptProfileSchedule>{};
-  String activeProfile = 'tomoe1';
+  String activeProfile = '';
   final List<FlowPresetModel> flows = <FlowPresetModel>[];
   final List<TimerEntryModel> timers = <TimerEntryModel>[];
   final Set<String> deletedFlowIds = <String>{};
@@ -564,7 +566,7 @@ class OasxSchedulerController extends ChangeNotifier {
           id: 'daily_chain',
           name: '日常收菜全链',
           tasks: const ['DailyTrifles', 'AreaBoss', 'WantedQuests', 'Pets', 'Delegation', 'CollectiveMissions'],
-          profiles: const ['tomoe1', 'tomoe2'],
+          profiles: const [],
           note: '早间常规庭院与日常任务一键编排',
           builtin: false,
         ),
@@ -572,7 +574,7 @@ class OasxSchedulerController extends ChangeNotifier {
           id: 'kekkai_ryou',
           name: '结界与寮突破巡检',
           tasks: const ['KekkaiUtilize', 'KekkaiActivation', 'RyouToppa'],
-          profiles: const ['tomoe1', 'tomoe2'],
+          profiles: const [],
           note: '高频蹭卡、挂卡与寮突破轮巡',
           builtin: false,
         ),
@@ -580,7 +582,7 @@ class OasxSchedulerController extends ChangeNotifier {
           id: 'evening_events',
           name: '晚间逢魔与狩猎战',
           tasks: const ['DemonEncounter', 'Hunt'],
-          profiles: const ['tomoe1', 'tomoe2'],
+          profiles: const [],
           note: '17:30 - 21:00 晚间限时日常活动',
           builtin: false,
         ),
@@ -588,16 +590,17 @@ class OasxSchedulerController extends ChangeNotifier {
           id: 'weekly_pack',
           name: '每周清剿清单',
           tasks: const ['WeeklyTrifles', 'WeeklyPurchase', 'Secret', 'TrueOrochi'],
-          profiles: const ['tomoe1'],
+          profiles: const [],
           note: '每周例行奖励、商店与秘闻副本',
           builtin: false,
         ),
       ];
 
-  void _initDefaults({DateTime? now}) {
-    final ref = now ?? DateTime.now();
-    profiles['tomoe1'] = ScriptProfileSchedule.seed('tomoe1', now: ref);
-    profiles['tomoe2'] = ScriptProfileSchedule.seed('tomoe2', now: ref);
+  void _initDefaults() {
+    // Do NOT hardcode machine-specific profile names (e.g. tomoe1 / tomoe2).
+    // Profiles are synced automatically from local detected emulators or added by the user.
+    profiles.clear();
+    activeProfile = '';
     flows
       ..clear()
       ..addAll(defaultFlowPresets());
@@ -617,7 +620,7 @@ class OasxSchedulerController extends ChangeNotifier {
       profiles[activeProfile] ?? (profiles.isNotEmpty ? profiles.values.first : null);
 
   ScriptProfileSchedule get currentProfile =>
-      currentProfileOrNull ?? ScriptProfileSchedule.seed(activeProfile.isEmpty ? 'tomoe1' : activeProfile);
+      currentProfileOrNull ?? ScriptProfileSchedule.seed(activeProfile.isEmpty ? 'default' : activeProfile);
 
   Future<void> restore() async {
     final file = storageFile;
@@ -721,7 +724,7 @@ class OasxSchedulerController extends ChangeNotifier {
               id: id,
               name: '${raw['name'] ?? id}',
               tasks: tasks,
-              profiles: (raw['profiles'] as List? ?? const ['tomoe1']).map((e) => '$e').toList(),
+              profiles: (raw['profiles'] as List? ?? const []).map((e) => '$e').where((s) => s.trim().isNotEmpty).toList(),
               note: '${raw['window'] ?? raw['note'] ?? ''}',
               builtin: false,
             ));
@@ -967,12 +970,87 @@ class OasxSchedulerController extends ChangeNotifier {
         final id = '${row['task'] ?? ''}'.trim();
         if (id.isEmpty || id == 'GlobalGame') continue;
         if (!profile.tasks.containsKey(id)) {
-          profile.tasks[id] = TaskScheduleConfig.defaultFor(id, now: now, defaultProfile: profile.name == 'tomoe1');
+          profile.tasks[id] = TaskScheduleConfig.defaultFor(id, now: now, defaultProfile: profile.name == activeProfile);
           changed = true;
         }
       }
     }
     if (changed) notifyListeners();
+  }
+
+  /// Syncs locally detected emulator instances into the scheduler and auto-prunes
+  /// legacy hardcoded `tomoe1`/`tomoe2` ghost profiles from older versions when they
+  /// do not exist on this PC.
+  bool syncDetectedProfiles(
+    Iterable<String> detectedProfiles, {
+    Set<String> keepProfiles = const <String>{},
+    String? preferredActive,
+  }) {
+    final detected = <String>[];
+    for (final raw in detectedProfiles) {
+      final clean = raw.trim();
+      if (clean.isNotEmpty && !detected.contains(clean)) detected.add(clean);
+    }
+    if (detected.isEmpty) return false;
+
+    var changed = false;
+    final now = DateTime.now();
+    for (final prof in detected) {
+      if (!profiles.containsKey(prof)) {
+        profiles[prof] = ScriptProfileSchedule.seed(
+          prof,
+          now: now,
+          defaultProfile: profiles.isEmpty,
+        );
+        changed = true;
+      }
+    }
+
+    final detectedSet = detected.toSet();
+    final staleLegacy = <String>[];
+    for (final legacy in legacySeedProfileNames) {
+      final existing = profiles[legacy];
+      if (existing == null) continue;
+      if (detectedSet.contains(legacy)) continue;
+      if (keepProfiles.contains(legacy)) continue;
+      if (existing.powerEnabled || activeDispatches.containsKey(legacy)) continue;
+      staleLegacy.add(legacy);
+    }
+    if (staleLegacy.isNotEmpty) {
+      for (final name in staleLegacy) {
+        profiles.remove(name);
+        priorityJumpTask.remove(name);
+        retryCooldownUntil.remove(name);
+        lastDispatchNotice.remove(name);
+      }
+      for (final f in flows) {
+        if (f.profiles.any(staleLegacy.contains)) {
+          f.profiles = f.profiles.where((p) => !staleLegacy.contains(p)).toList();
+        }
+      }
+      changed = true;
+    }
+
+    final activeValid = activeProfile.isNotEmpty &&
+        profiles.containsKey(activeProfile) &&
+        (detectedSet.contains(activeProfile) ||
+            keepProfiles.contains(activeProfile) ||
+            activeDispatches.containsKey(activeProfile) ||
+            (profiles[activeProfile]?.powerEnabled ?? false));
+    if (!activeValid) {
+      final pref = preferredActive?.trim() ?? '';
+      final nextActive = (pref.isNotEmpty && profiles.containsKey(pref)) ? pref : detected.first;
+      if (activeProfile != nextActive) {
+        activeProfile = nextActive;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      unawaited(persist());
+      notifyListeners();
+    }
+    return changed;
   }
 
   void selectProfile(String name) {
@@ -1623,14 +1701,14 @@ class OasxSchedulerController extends ChangeNotifier {
         nextTaskIsPending: false,
       );
     }
-    final isPrimary = p.name == 'tomoe1' || (!profiles.containsKey('tomoe1') && p.name == activeProfile);
+    final isPrimary = p.name == activeProfile;
     final runs = (status?['runs'] as List? ?? const []).whereType<Map>().toList();
 
     // 1. Detect live running task for this profile.
     OasxTaskRowData? running;
     for (final r in runs) {
-      final cfg = '${r['config'] ?? 'tomoe1'}';
-      if ((cfg == p.name || (isPrimary && cfg == 'tomoe1')) &&
+      final cfg = '${r['config'] ?? ''}'.trim();
+      if ((cfg == p.name || (isPrimary && cfg.isEmpty)) &&
           const ['running', 'stopping'].contains('${r['status'] ?? ''}')) {
         final tid = '${r['task'] ?? ''}';
         running = OasxTaskRowData(
@@ -1657,8 +1735,8 @@ class OasxSchedulerController extends ChangeNotifier {
     }
     final profileGoal = windowGoals?[p.name] ??
         ((currentGoal != null &&
-                ('${currentGoal['config'] ?? 'tomoe1'}' == p.name ||
-                    (isPrimary && '${currentGoal['config'] ?? ''}'.isEmpty)))
+                ('${currentGoal['config'] ?? ''}'.trim() == p.name ||
+                    (isPrimary && '${currentGoal['config'] ?? ''}'.trim().isEmpty)))
             ? currentGoal
             : null);
     final goalSteps = (profileGoal?['steps'] as List? ?? const []).map((e) => '$e').toList();
@@ -1746,8 +1824,8 @@ class OasxSchedulerController extends ChangeNotifier {
     final failedRows = <OasxFailedRowData>[];
     final seenFailedTasks = <String>{};
     for (final r in runs) {
-      final cfg = '${r['config'] ?? 'tomoe1'}';
-      if (cfg != p.name && !(isPrimary && cfg == 'tomoe1')) continue;
+      final cfg = '${r['config'] ?? ''}'.trim();
+      if (cfg != p.name && !(isPrimary && cfg.isEmpty)) continue;
       final tid = '${r['task'] ?? ''}';
       if (tid.isEmpty || seenFailedTasks.contains(tid)) continue;
       seenFailedTasks.add(tid);
@@ -1755,7 +1833,7 @@ class OasxSchedulerController extends ChangeNotifier {
       final rid = '${r['id'] ?? tid}';
       if (const ['error', 'blocked'].contains(st) && !p.dismissedFailedRunIds.contains(rid)) {
         final existingCfg = p.tasks[tid];
-        final taskCfg = existingCfg ?? TaskScheduleConfig.defaultFor(tid, now: ref, defaultProfile: p.name == 'tomoe1');
+        final taskCfg = existingCfg ?? TaskScheduleConfig.defaultFor(tid, now: ref, defaultProfile: isPrimary);
         final errText = '${(r['stats'] as Map?)?['error'] ?? (r['stats'] as Map?)?['blocking_reason'] ?? runStatusLabel(st)}';
         final firstLine = errText.split('\n').first.trim();
         final failedAt = tryParseRunTimestamp(r['finished']) ?? tryParseRunTimestamp(r['started']);

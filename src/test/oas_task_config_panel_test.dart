@@ -153,7 +153,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
 
     final api = _OasConfigMockApi();
-    final scheduler = OasxSchedulerController();
+    final scheduler = OasxSchedulerController()..addProfile('mumu-0');
 
     await tester.pumpWidget(MaterialApp(
       theme: ThemeData.dark(),

@@ -64,7 +64,7 @@ class _BootGateState extends State<BootGate> with SingleTickerProviderStateMixin
             const Text('TOMOE-BOT',style:TextStyle(fontSize:32,fontWeight:FontWeight.w800,letterSpacing:1)),
             const Text('LOCAL INTELLIGENCE',style:TextStyle(fontSize:12,fontWeight:FontWeight.w600)),
             const Text('MODEL WORKSTATION',style:TextStyle(fontSize:24,letterSpacing:1.5)),
-            const SizedBox(height:36),const Text('REV 0.6.4+22  ·  LOCAL PROFILE  /  TOMOE1',style:TextStyle(fontFamily:'Consolas',color:Colors.white38,fontSize:11,letterSpacing:2)),
+            const SizedBox(height:36),const Text('TOMOE-BOT  ·  LOCAL MULTI-INSTANCE WORKSTATION',style:TextStyle(fontFamily:'Consolas',color:Colors.white38,fontSize:11,letterSpacing:2)),
             const SizedBox(height:14),Row(children:List.generate(6,(i)=>Container(width:30,height:2,margin:const EdgeInsets.only(right:6),color:i<=stage?const Color(0xff6b9eff):Colors.white24))),
           ])),
           Center(child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:650),child:Padding(padding:const EdgeInsets.symmetric(horizontal:24),child:Column(mainAxisSize:MainAxisSize.min,children:[
@@ -74,7 +74,7 @@ class _BootGateState extends State<BootGate> with SingleTickerProviderStateMixin
             const Divider(height:38),
             if(stage==0) const Text('前端资源已就绪\n即将检查本地模型与任务服务',textAlign:TextAlign.center,style:TextStyle(color:Colors.white54,height:1.8)),
             if(stage==1) const Text('本地服务  127.0.0.1:22300\n仅打开工作台，不自动启动游戏任务',textAlign:TextAlign.center,style:TextStyle(color:Colors.white54,height:1.8)),
-            if(stage==2) const Text('会话名称    TOMOE LOCAL\n目标实例    tomoe1\n运行方式    目标待确认 · 默认暂停',textAlign:TextAlign.center,style:TextStyle(fontFamily:'Consolas',color:Colors.white70,height:2)),
+            if(stage==2) const Text('会话名称    TOMOE LOCAL\n目标实例    自动检测本机模拟器\n运行方式    目标待确认 · 默认暂停',textAlign:TextAlign.center,style:TextStyle(fontFamily:'Consolas',color:Colors.white70,height:2)),
             if(stage==3||stage==4) const Padding(padding:EdgeInsets.all(20),child:CircularProgressIndicator(strokeWidth:1.5)),
             if(stage==5)...[const TomoeMark(size:64),const SizedBox(height:18),Text(service,textAlign:TextAlign.center,style:const TextStyle(color:Colors.white60)),const SizedBox(height:8),Text(catalog,style:const TextStyle(color:Colors.white54))],
             const SizedBox(height:30),

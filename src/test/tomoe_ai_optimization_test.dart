@@ -468,7 +468,16 @@ void main() {
       await tester.pump();
       expect(api.calls, isEmpty);
 
-      await tester.pumpWidget(MaterialApp(home: Scaffold(body: LearningPanel(api: api, active: true))));
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: LearningPanel(
+            api: api,
+            active: true,
+            activeProfile: 'mumu-0',
+            availableProfiles: const ['mumu-0'],
+          ),
+        ),
+      ));
       await tester.pumpAndSettle();
       expect(find.textContaining('液态神经网络 CfC 训练飞轮'), findsOneWidget);
       expect(find.text('#12'), findsOneWidget);
@@ -500,12 +509,12 @@ void main() {
       expect(find.text('PP-OCRv6_medium'), findsOneWidget);
       expect(find.text('18750 字'), findsOneWidget);
 
-      await tester.tap(find.text('实时真机只读识图（tomoe1）'));
+      await tester.tap(find.text('实时真机只读识图（mumu-0）'));
       await tester.pumpAndSettle();
       expect(find.textContaining('退出战斗确认弹窗（dialog_exit_battle）'), findsWidgets);
       expect(find.textContaining('OpenCV 遮罩 + OCR 弹窗识别'), findsWidgets);
       expect(find.textContaining('确认退出战斗吗'), findsWidgets);
-      expect(api.calls.any((c) => c.$1 == 'bot/screen?profile=tomoe1' && c.$2 == null), isTrue);
+      expect(api.calls.any((c) => c.$1 == 'bot/screen?profile=mumu-0' && c.$2 == null), isTrue);
 
       await tester.tap(find.text('协同进化 · 更新'));
       await tester.pumpAndSettle();
@@ -543,7 +552,16 @@ void main() {
 
       int trainStatusCalls() => api.calls.where((c) => c.$1 == 'train/status').length;
 
-      await tester.pumpWidget(MaterialApp(home: Scaffold(body: LearningPanel(api: api, active: true))));
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: LearningPanel(
+            api: api,
+            active: true,
+            activeProfile: 'mumu-0',
+            availableProfiles: const ['mumu-0'],
+          ),
+        ),
+      ));
       await tester.pumpAndSettle();
       expect(trainStatusCalls(), 1);
 
@@ -564,7 +582,16 @@ void main() {
       expect(trainStatusCalls(), 2);
 
       // Returning to active refreshes immediately and restarts 30-minute timer.
-      await tester.pumpWidget(MaterialApp(home: Scaffold(body: LearningPanel(api: api, active: true))));
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: LearningPanel(
+            api: api,
+            active: true,
+            activeProfile: 'mumu-0',
+            availableProfiles: const ['mumu-0'],
+          ),
+        ),
+      ));
       await tester.pumpAndSettle();
       expect(trainStatusCalls(), 3);
 

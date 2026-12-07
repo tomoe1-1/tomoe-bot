@@ -302,7 +302,7 @@ class _WorkbenchState extends State<Workbench> {
         final remote = await api.request(Uri.parse(api.controlBase).resolve('/tomoe-ai/play-progress').toString());
         if (remote['ok'] == true || remote['depths'] is Map) prog = remote;
       } catch (_) {}
-      final activeProfForRefresh = oasxScheduler.activeProfile.trim().isEmpty ? 'tomoe1' : oasxScheduler.activeProfile.trim();
+      final activeProfForRefresh = _activeProfileName;
       final responses = await Future.wait([
         api.health(),
         api.request('/game/tasks'),
@@ -318,7 +318,9 @@ class _WorkbenchState extends State<Workbench> {
         api.llmConfig(),
         api.emulators(),
         api.allGoals(),
-        api.taskConfigsSummary(profile: activeProfForRefresh),
+        activeProfForRefresh.isEmpty
+            ? Future<Map<String, dynamic>>.value(const <String, dynamic>{})
+            : api.taskConfigsSummary(profile: activeProfForRefresh),
       ]);
       if (!mounted) return;
       final catalogById = <String, Map<String, dynamic>>{};
@@ -369,6 +371,7 @@ class _WorkbenchState extends State<Workbench> {
             .whereType<Map>()
             .map((e) => Map<String, dynamic>.from(e))
             .toList();
+        _syncSchedulerWithEmulators(emulatorInstances, goalsMap: parsedGoals);
         if (parsedOasSummary.isNotEmpty) {
           oasTaskConfigSummary = parsedOasSummary;
         }
@@ -377,9 +380,9 @@ class _WorkbenchState extends State<Workbench> {
           windowDevices = parsedDevices;
           final maxCap = (allGoalsResp['max_concurrent_runs'] as num?)?.toInt();
           if (maxCap != null && maxCap > 0) maxConcurrentRuns = maxCap;
-          final activeProf = oasxScheduler.activeProfile.isEmpty ? 'tomoe1' : oasxScheduler.activeProfile;
+          final activeProf = _activeProfileName;
           if (allGoalsResp['goals'] is Map) {
-            currentGoal = parsedGoals[activeProf];
+            currentGoal = activeProf.isEmpty ? null : parsedGoals[activeProf];
           }
         }
         final cfgModel = '${llmConfig['agent_model'] ?? llmConfig['model'] ?? ''}'.trim();
@@ -538,8 +541,57 @@ class _WorkbenchState extends State<Workbench> {
     await refresh();
   }
 
+  String get _activeProfileName {
+    final active = oasxScheduler.activeProfile.trim();
+    if (active.isNotEmpty) return active;
+    for (final inst in emulatorInstances) {
+      final p = '${inst['profile'] ?? ''}'.trim();
+      if (p.isNotEmpty) return p;
+    }
+    if (windowGoals.isNotEmpty) return windowGoals.keys.first;
+    if (oasxScheduler.profiles.isNotEmpty) return oasxScheduler.profiles.keys.first;
+    return '';
+  }
+
+  void _syncSchedulerWithEmulators(
+    List<Map<String, dynamic>> instances, {
+    Map<String, Map<String, dynamic>>? goalsMap,
+  }) {
+    final detected = <String>[];
+    String? preferred;
+    String? firstOnline;
+    for (final inst in instances) {
+      final p = '${inst['profile'] ?? ''}'.trim();
+      if (p.isEmpty) continue;
+      if (!detected.contains(p)) detected.add(p);
+      final online = inst['emulator_running'] == true || inst['adb_online'] == true;
+      if (preferred == null && online && '${inst['game_state'] ?? ''}' == 'foreground') {
+        preferred = p;
+      }
+      if (firstOnline == null && online) {
+        firstOnline = p;
+      }
+    }
+    if (detected.isEmpty) return;
+    final keep = <String>{
+      ...(goalsMap ?? windowGoals).keys,
+    };
+    final prevActive = oasxScheduler.activeProfile.trim();
+    oasxScheduler.syncDetectedProfiles(
+      detected,
+      keepProfiles: keep,
+      preferredActive: preferred ?? firstOnline ?? detected.first,
+    );
+    final validSet = {...detected, ...keep};
+    selectedTargetProfiles.removeWhere((p) => !validSet.contains(p));
+    final nextActive = oasxScheduler.activeProfile.trim();
+    if (nextActive.isNotEmpty && nextActive != prevActive) {
+      unawaited(_refreshOasTaskConfigSummary(nextActive));
+    }
+  }
+
   Future<void> openEmulatorManager() async {
-    final activeProf = oasxScheduler.activeProfile.isEmpty ? 'tomoe1' : oasxScheduler.activeProfile;
+    final activeProf = _activeProfileName;
     await showEmulatorManagerDialog(
       context,
       api: api,
@@ -561,6 +613,7 @@ class _WorkbenchState extends State<Workbench> {
               .whereType<Map>()
               .map((e) => Map<String, dynamic>.from(e))
               .toList();
+          _syncSchedulerWithEmulators(emulatorInstances);
         });
       },
     );
@@ -579,10 +632,15 @@ class _WorkbenchState extends State<Workbench> {
     for (final p in windowGoals.keys) {
       add(p);
     }
-    for (final p in oasxScheduler.profiles.keys) {
-      add(p);
+    // Only fall back to local scheduler profiles when no live emulators or goals exist.
+    if (out.isEmpty) {
+      for (final p in oasxScheduler.profiles.keys) {
+        add(p);
+      }
     }
-    add(oasxScheduler.activeProfile.isEmpty ? 'tomoe1' : oasxScheduler.activeProfile);
+    if (out.isEmpty && oasxScheduler.activeProfile.trim().isNotEmpty) {
+      add(oasxScheduler.activeProfile);
+    }
     return out;
   }
 
@@ -590,8 +648,9 @@ class _WorkbenchState extends State<Workbench> {
     final known = _allKnownProfiles();
     final picked = selectedTargetProfiles.where(known.contains).toList();
     if (picked.isNotEmpty) return picked;
-    final activeProf = oasxScheduler.activeProfile.isEmpty ? 'tomoe1' : oasxScheduler.activeProfile;
-    return [activeProf];
+    final activeProf = _activeProfileName;
+    if (activeProf.isNotEmpty) return [activeProf];
+    return known.isNotEmpty ? [known.first] : const <String>[];
   }
 
   void _selectFocusedProfile(String prof) {
@@ -652,7 +711,7 @@ class _WorkbenchState extends State<Workbench> {
     final recentHistory = safeHistory.skip(safeHistory.length > 12 ? safeHistory.length - 12 : 0).toList();
     final requestModel = _resolveTurnModel(hasImage: attachment != null, explicitOverride: overrideModel);
     final targets = _effectiveTargetProfiles();
-    final primaryProf = targets.first;
+    final primaryProf = targets.isNotEmpty ? targets.first : null;
     setState(() {
       sending = true;
       if (overrideText == null) {
@@ -842,6 +901,12 @@ class _WorkbenchState extends State<Workbench> {
 
   Future<void> _prepareForTargets(List<String> steps, {String text = ''}) async {
     final targets = _effectiveTargetProfiles();
+    if (targets.isEmpty) {
+      if (mounted) {
+        setState(() => notice = '暂未检测到本机模拟器窗口，请先启动模拟器或点击「管理多开/雷电/ADB」添加设备。');
+      }
+      return;
+    }
     if (targets.length <= 1) {
       await goalKey.currentState?.prepare(steps, limit, text: text, profile: targets.first);
       if (mounted) {
@@ -986,7 +1051,10 @@ class _WorkbenchState extends State<Workbench> {
     String taskId, {
     bool oneShot = false,
   }) async {
-    final cleanProf = profileName.trim().isEmpty ? 'tomoe1' : profileName.trim();
+    final cleanProf = profileName.trim().isEmpty ? _activeProfileName : profileName.trim();
+    if (cleanProf.isEmpty) {
+      return (started: false, message: '暂未检测到可用模拟器窗口，请先在「管理多开/雷电/ADB」确认设备');
+    }
     final taskTitle = chineseTaskName(taskId);
     if (!_isCatalogTaskSupported(taskId)) {
       return (started: false, message: '「$taskTitle」暂不支持实机执行');
@@ -997,14 +1065,14 @@ class _WorkbenchState extends State<Workbench> {
     _dispatchingProfiles.add(cleanProf);
     try {
       final cfg = oasxScheduler.profiles[cleanProf]?.configFor(taskId);
-      final maxCap = (taskId == 'Chess' && cleanProf == 'tomoe1') ? 1000 : 100;
+      final maxCap = taskId == 'Chess' ? 1000 : 100;
       final budget = (cfg?.maxActions ?? limit).clamp(1, maxCap);
       final rec = await api.run(
         taskId,
         budget,
         config: cleanProf,
         confirmExecution: true,
-        chessLineup: (taskId == 'Chess' && cleanProf == 'tomoe1') ? 'auto' : null,
+        chessLineup: taskId == 'Chess' ? 'auto' : null,
       );
       final runId = '${rec['id'] ?? ''}'.trim();
       oasxScheduler.recordDispatchedRun(cleanProf, taskId, runId, oneShot: oneShot);
@@ -1084,7 +1152,8 @@ class _WorkbenchState extends State<Workbench> {
   }
 
   Future<String> _startProfileScheduler(String profileName) async {
-    final cleanProf = profileName.trim().isEmpty ? 'tomoe1' : profileName.trim();
+    final cleanProf = profileName.trim().isEmpty ? _activeProfileName : profileName.trim();
+    if (cleanProf.isEmpty) return '请先检测或新建一个配置实例后再启动调度';
     oasxScheduler.setPower(cleanProf, true);
     unawaited(api.setNativeSchedulesEnabled(true).catchError((Object _) => <String, dynamic>{}));
 
@@ -1133,7 +1202,8 @@ class _WorkbenchState extends State<Workbench> {
   }
 
   Future<String> _stopProfileScheduler(String profileName) async {
-    final cleanProf = profileName.trim().isEmpty ? 'tomoe1' : profileName.trim();
+    final cleanProf = profileName.trim().isEmpty ? _activeProfileName : profileName.trim();
+    if (cleanProf.isEmpty) return '当前没有可停止的调度实例';
     oasxScheduler.setPower(cleanProf, false);
     if (!oasxScheduler.hasAnyActiveSchedulePower) {
       unawaited(api.setNativeSchedulesEnabled(false).catchError((Object _) => <String, dynamic>{}));
@@ -1174,7 +1244,8 @@ class _WorkbenchState extends State<Workbench> {
   }
 
   Future<String> _runAllEnabledNow(String profileName) async {
-    final cleanProf = profileName.trim().isEmpty ? 'tomoe1' : profileName.trim();
+    final cleanProf = profileName.trim().isEmpty ? _activeProfileName : profileName.trim();
+    if (cleanProf.isEmpty) return '请先检测或新建一个配置实例后再执行';
     final n = oasxScheduler.bulkQuickRunAll(profileName: cleanProf);
     if (n == 0) {
       return '$cleanProf 当前暂无已启用任务，请先在「任务管理」勾选任务';
@@ -1184,7 +1255,8 @@ class _WorkbenchState extends State<Workbench> {
   }
 
   Future<String> _runSingleTaskNow(String profileName, String taskId) async {
-    final cleanProf = profileName.trim().isEmpty ? 'tomoe1' : profileName.trim();
+    final cleanProf = profileName.trim().isEmpty ? _activeProfileName : profileName.trim();
+    if (cleanProf.isEmpty) return '请先检测或新建一个配置实例后再执行';
     final taskTitle = chineseTaskName(taskId);
     if (!_isCatalogTaskSupported(taskId)) {
       return '「$taskTitle」暂不支持实机执行';
@@ -1223,7 +1295,8 @@ class _WorkbenchState extends State<Workbench> {
   }
 
   Future<String> _runFlowNow(String profileName, FlowPresetModel flow) async {
-    final cleanProf = profileName.trim().isEmpty ? 'tomoe1' : profileName.trim();
+    final cleanProf = profileName.trim().isEmpty ? _activeProfileName : profileName.trim();
+    if (cleanProf.isEmpty) return '请先检测或新建一个配置实例后再执行流程';
     if (!oasxScheduler.applyFlowToProfile(flow, profileName: cleanProf, runNow: true)) {
       return '请先在左侧新建配置实例后再执行流程';
     }
@@ -1256,7 +1329,7 @@ class _WorkbenchState extends State<Workbench> {
     final pid = loop['pid'];
     final tickets = loop['tickets'];
     final parts = <String>[
-      'tomoe1 结界突破专用循环 · ${loopStateLabel()}',
+      '${_activeProfileName.isEmpty ? '当前实例' : _activeProfileName} 结界突破专用循环 · ${loopStateLabel()}',
       activity,
       '期望：${loop['desired'] ?? '未知'} / 实际：${loop['actual'] ?? '未知'}',
       '当前页面：$page',
@@ -1390,7 +1463,7 @@ class _WorkbenchState extends State<Workbench> {
       context: context,
       builder: (c) => AlertDialog(
         title: Text(start ? '启动实机循环' : '续跑实机循环'),
-        content: const Text('将启动或继续 tomoe1 的结界突破循环，可能会对模拟器发点击。默认不会自动开打；只有确认后才会继续。'),
+        content: Text('将启动或继续 ${_activeProfileName.isEmpty ? '当前实例' : _activeProfileName} 的结界突破循环，可能会对模拟器发点击。默认不会自动开打；只有确认后才会继续。'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')),
           FilledButton(onPressed: () => Navigator.pop(c, true), child: Text(start ? '启动' : '续跑')),
@@ -1613,11 +1686,13 @@ class _WorkbenchState extends State<Workbench> {
                     .where((r) => r['emulator_running'] == true || r['adb_online'] == true)
                     .length;
                 final fgGames = emulatorInstances.where((r) => r['game_state'] == 'foreground').length;
-                final activeProf = oasxScheduler.activeProfile.isEmpty ? 'tomoe1' : oasxScheduler.activeProfile;
-                final activeRow = emulatorInstances.cast<Map<String, dynamic>?>().firstWhere(
-                      (r) => '${r?['profile'] ?? ''}' == activeProf,
-                      orElse: () => null,
-                    );
+                final activeProf = _activeProfileName;
+                final activeRow = activeProf.isEmpty
+                    ? null
+                    : emulatorInstances.cast<Map<String, dynamic>?>().firstWhere(
+                        (r) => '${r?['profile'] ?? ''}' == activeProf,
+                        orElse: () => null,
+                      );
                 final activeReady = activeRow != null &&
                     (activeRow['emulator_running'] == true || activeRow['adb_online'] == true) &&
                     '${activeRow['game_state'] ?? ''}' == 'foreground';
@@ -1646,7 +1721,7 @@ class _WorkbenchState extends State<Workbench> {
             Builder(
               builder: (_) {
                 final knownProfs = _allKnownProfiles();
-                final activeProf = oasxScheduler.activeProfile.isEmpty ? 'tomoe1' : oasxScheduler.activeProfile;
+                final activeProf = _activeProfileName;
                 final runningGoalsN = windowGoals.values
                     .where((g) => ['running', 'dispatching', 'pausing'].contains('${g['state'] ?? ''}'))
                     .length;
@@ -1935,7 +2010,7 @@ class _WorkbenchState extends State<Workbench> {
                             key: learningKey,
                             api: api,
                             active: page == 4,
-                            activeProfile: oasxScheduler.activeProfile.isEmpty ? 'tomoe1' : oasxScheduler.activeProfile,
+                            activeProfile: _activeProfileName,
                             availableProfiles: _allKnownProfiles(),
                             onTasksChanged: refresh,
                           ),
@@ -2128,8 +2203,10 @@ class _WorkbenchState extends State<Workbench> {
                   builder: (_) {
                     final targets = _effectiveTargetProfiles();
                     final known = _allKnownProfiles();
-                    final activeProf = oasxScheduler.activeProfile.isEmpty ? 'tomoe1' : oasxScheduler.activeProfile;
-                    final label = targets.length > 1 ? '目标 ${targets.length} 窗' : '窗口 ${targets.first}';
+                    final activeProf = _activeProfileName;
+                    final label = targets.isEmpty
+                        ? '未选窗口'
+                        : (targets.length > 1 ? '目标 ${targets.length} 窗' : '窗口 ${targets.first}');
                     return PopupMenuButton<String>(
                       tooltip: '选择对话指令对应的目标游戏窗口（可多选并行）',
                       onSelected: (val) {
@@ -2144,7 +2221,7 @@ class _WorkbenchState extends State<Workbench> {
                             if (selectedTargetProfiles.contains(val)) {
                               selectedTargetProfiles.remove(val);
                             } else {
-                              if (selectedTargetProfiles.isEmpty && activeProf != val) {
+                              if (selectedTargetProfiles.isEmpty && activeProf.isNotEmpty && activeProf != val) {
                                 selectedTargetProfiles.add(activeProf);
                               }
                               selectedTargetProfiles.add(val);
@@ -2153,15 +2230,23 @@ class _WorkbenchState extends State<Workbench> {
                         });
                       },
                       itemBuilder: (_) => [
-                        PopupMenuItem(
-                          value: '__single__',
-                          child: Text('仅当前聚焦窗口（$activeProf）'),
-                        ),
-                        PopupMenuItem(
-                          value: '__all__',
-                          child: Text('全选全部窗口（${known.length} 窗并行）'),
-                        ),
-                        const PopupMenuDivider(),
+                        if (activeProf.isNotEmpty)
+                          PopupMenuItem(
+                            value: '__single__',
+                            child: Text('仅当前聚焦窗口（$activeProf）'),
+                          ),
+                        if (known.isNotEmpty)
+                          PopupMenuItem(
+                            value: '__all__',
+                            child: Text('全选全部窗口（${known.length} 窗并行）'),
+                          ),
+                        if (known.isNotEmpty) const PopupMenuDivider(),
+                        if (known.isEmpty)
+                          const PopupMenuItem(
+                            enabled: false,
+                            value: '__none__',
+                            child: Text('暂未检测到本机模拟器窗口'),
+                          ),
                         for (final p in known)
                           CheckedPopupMenuItem(
                             value: p,
@@ -2531,7 +2616,7 @@ class _WorkbenchState extends State<Workbench> {
     ];
     final knownProfiles = _allKnownProfiles();
     final effTargets = _effectiveTargetProfiles();
-    final activeProf = oasxScheduler.activeProfile.isEmpty ? 'tomoe1' : oasxScheduler.activeProfile;
+    final activeProf = _activeProfileName;
     return ListView(
       padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 12),
       children: [
@@ -2585,6 +2670,8 @@ class _WorkbenchState extends State<Workbench> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   const Text('目标投放窗口：', style: TextStyle(fontSize: 12, color: Colors.white70)),
+                  if (knownProfiles.isEmpty)
+                    const Text('暂未检测到本机模拟器窗口', style: TextStyle(fontSize: 11.5, color: Colors.white38)),
                   for (final prof in knownProfiles)
                     FilterChip(
                       visualDensity: VisualDensity.compact,
@@ -3172,14 +3259,14 @@ class _WorkbenchState extends State<Workbench> {
             Builder(
               builder: (_) {
                 final runProfiles = runs
-                    .map((r) => '${r['config'] ?? 'tomoe1'}'.trim())
+                    .map((r) => '${r['config'] ?? ''}'.trim())
                     .where((s) => s.isNotEmpty)
                     .toSet()
                     .toList()
                   ..sort();
                 final filteredRuns = logFilterProfile.isEmpty
                     ? runs
-                    : runs.where((r) => '${r['config'] ?? 'tomoe1'}' == logFilterProfile).toList();
+                    : runs.where((r) => '${r['config'] ?? ''}'.trim() == logFilterProfile).toList();
                 return Card(
                   child: Padding(
                     padding: const EdgeInsets.all(14),
@@ -3222,7 +3309,7 @@ class _WorkbenchState extends State<Workbench> {
                                   (cl['state'] == 'courtyard_observed' && cl['at_courtyard'] == true);
                               final completed = st['task_completed'] == true;
                               final rsn = terminalReasonLabel('${st['reason'] ?? r['reason'] ?? ''}');
-                              final cfgName = '${r['config'] ?? 'tomoe1'}';
+                              final cfgName = '${r['config'] ?? ''}'.trim().isEmpty ? '默认' : '${r['config']}'.trim();
                               return ListTile(
                                 dense: true,
                                 contentPadding: EdgeInsets.zero,

@@ -532,7 +532,7 @@ class _EmulatorManagerDialogState extends State<_EmulatorManagerDialog> {
                                             },
                                       child: const Text('切为聚焦窗口', style: TextStyle(fontSize: 11)),
                                     ),
-                                  if (isCustomSource && profile != 'tomoe1' && profile != 'tomoe2')
+                                  if (isCustomSource && profile.isNotEmpty)
                                     IconButton(
                                       tooltip: '移除自定义绑定',
                                       visualDensity: VisualDensity.compact,

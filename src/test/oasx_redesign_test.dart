@@ -85,6 +85,8 @@ void main() {
   test('OasxSchedulerController computes running, pending, waiting and next task like OASX', () {
     final now = DateTime(2026, 11, 25, 19, 50, 0);
     final ctrl = OasxSchedulerController();
+    expect(ctrl.profiles, isEmpty);
+    ctrl.addProfile('mumu-0');
     // Make AreaBoss due now (pending), DailyTrifles waiting at 20:00.
     for (final cfg in ctrl.currentProfile.tasks.values) {
       cfg.enabled = false;
@@ -108,7 +110,7 @@ void main() {
       now: now,
       status: {
         'runs': [
-          {'id': 'r1', 'task': 'AreaBoss', 'name': '地域鬼王', 'config': 'tomoe1', 'status': 'running', 'stats': {'actions': 4}},
+          {'id': 'r1', 'task': 'AreaBoss', 'name': '地域鬼王', 'config': 'mumu-0', 'status': 'running', 'stats': {'actions': 4}},
         ],
       },
     );
@@ -132,6 +134,16 @@ void main() {
           'background': 'minimal',
           'character_motion': false,
           'messages': [],
+        })));
+    final schedFile = File('${folder.path}/oasx-scheduler.json');
+    await tester.runAsync(() => schedFile.writeAsString(jsonEncode({
+          'version': 1,
+          'active_profile': 'mumu-0',
+          'profiles': {
+            'mumu-0': ScriptProfileSchedule.seed('mumu-0').toJson(),
+          },
+          'flows': [],
+          'timers': [],
         })));
 
     final api = _OasxMockApi();
@@ -187,7 +199,10 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
 
     final api = _OasxMockApi();
-    final scheduler = OasxSchedulerController();
+    final scheduler = OasxSchedulerController()
+      ..addProfile('mumu-0')
+      ..addProfile('mumu-1')
+      ..selectProfile('mumu-0');
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
         body: Plans(
@@ -205,8 +220,8 @@ void main() {
 
     // OASX instance list + Overview controls
     expect(find.text('配置实例'), findsOneWidget);
-    expect(find.text('tomoe1'), findsWidgets);
-    expect(find.text('tomoe2'), findsOneWidget);
+    expect(find.text('mumu-0'), findsWidgets);
+    expect(find.text('mumu-1'), findsOneWidget);
     expect(find.text('全部立即执行'), findsOneWidget);
     expect(find.text('全部立即等待'), findsOneWidget);
     expect(find.text('失败任务（0）'), findsOneWidget);
@@ -327,11 +342,12 @@ void main() {
     expect(ctrl.flows.single.name, '我的定制链');
 
     // Profile CRUD: add blank, rename primary, delete all down to 0 cleanly.
+    expect(ctrl.addProfile('mumu-0', copyFrom: null, scheduleRule: 'filter'), isTrue);
     expect(ctrl.addProfile('小号A', copyFrom: null, scheduleRule: 'fifo'), isTrue);
     expect(ctrl.activeProfile, '小号A');
     expect(ctrl.currentProfile.scheduleRule, 'fifo');
 
-    expect(ctrl.renameProfile('tomoe1', '主号', scheduleRule: 'priority'), isTrue);
+    expect(ctrl.renameProfile('mumu-0', '主号', scheduleRule: 'priority'), isTrue);
     expect(ctrl.profiles.keys.first, '主号');
     expect(ctrl.profiles['主号']!.scheduleRule, 'priority');
 
@@ -395,7 +411,10 @@ void main() {
         },
       ],
     );
-    final scheduler = OasxSchedulerController();
+    final scheduler = OasxSchedulerController()
+      ..addProfile('mumu-0')
+      ..addProfile('mumu-1')
+      ..selectProfile('mumu-0');
 
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
@@ -419,14 +438,14 @@ void main() {
     expect(find.byTooltip('编辑/重命名实例'), findsNWidgets(2));
     expect(find.byTooltip('删除实例'), findsNWidgets(2));
 
-    // Rename tomoe1 -> 主号
+    // Rename mumu-0 -> 主号
     await tester.tap(find.byTooltip('编辑/重命名实例').first);
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).last, '主号');
     await tester.tap(find.text('保存'));
     await tester.pumpAndSettle();
     expect(scheduler.profiles.containsKey('主号'), isTrue);
-    expect(scheduler.profiles.containsKey('tomoe1'), isFalse);
+    expect(scheduler.profiles.containsKey('mumu-0'), isFalse);
 
     // Delete both instances down to 0 and verify empty state renders cleanly.
     for (var i = 0; i < 2; i++) {
@@ -481,7 +500,10 @@ void main() {
 
   test('KekkaiActivation schedules by card duration and KekkaiUtilize schedules by 6h foster timer', () {
     final now = DateTime(2026, 12, 3, 0, 15, 0);
-    final ctrl = OasxSchedulerController();
+    final ctrl = OasxSchedulerController()
+      ..addProfile('mumu-0')
+      ..addProfile('mumu-1')
+      ..selectProfile('mumu-0');
 
     // 1. Defaults: KekkaiActivation no longer hardcodes daily 08:00:00; KekkaiUtilize is 6h interval.
     final kaDef = TaskScheduleConfig.defaultFor('KekkaiActivation', now: now);
@@ -505,7 +527,7 @@ void main() {
       {
         'id': 'run_ka_1',
         'task': 'KekkaiActivation',
-        'config': 'tomoe1',
+        'config': 'mumu-0',
         'status': 'finished',
         'finished': finishedEpoch,
         'stats': {
@@ -516,7 +538,7 @@ void main() {
       {
         'id': 'run_ku_1',
         'task': 'KekkaiUtilize',
-        'config': 'tomoe1',
+        'config': 'mumu-0',
         'status': 'finished',
         'finished': finishedEpoch,
         'stats': {
@@ -529,8 +551,8 @@ void main() {
     ]);
     expect(changed, isTrue);
 
-    final kaCfg = ctrl.profiles['tomoe1']!.configFor('KekkaiActivation');
-    final kuCfg = ctrl.profiles['tomoe1']!.configFor('KekkaiUtilize');
+    final kaCfg = ctrl.profiles['mumu-0']!.configFor('KekkaiActivation');
+    final kuCfg = ctrl.profiles['mumu-0']!.configFor('KekkaiUtilize');
     expect(kaCfg.nextRun, finishedAt.add(const Duration(hours: 26, minutes: 15)));
     expect(kaCfg.scheduleHint, contains('26:15:00'));
     expect(kuCfg.nextRun, finishedAt.add(const Duration(hours: 5, minutes: 59, seconds: 59)));
@@ -544,14 +566,14 @@ void main() {
       {
         'id': 'run_ka_1',
         'task': 'KekkaiActivation',
-        'config': 'tomoe1',
+        'config': 'mumu-0',
         'status': 'finished',
         'finished': finishedEpoch,
         'stats': {'ka_card_res_seconds': 26 * 3600 + 15 * 60},
       },
     ]);
     expect(secondSync, isFalse);
-    expect(ctrl.profiles['tomoe1']!.configFor('KekkaiActivation').nextRun, manualNext);
+    expect(ctrl.profiles['mumu-0']!.configFor('KekkaiActivation').nextRun, manualNext);
 
     // 4b. Idle backoff receipts (Delegation nothing_to_do) push nextRun out 8h for any task;
     //     receipts without a backoff_* source keep the normal fixed interval behaviour.
@@ -560,7 +582,7 @@ void main() {
       {
         'id': 'run_dg_idle',
         'task': 'Delegation',
-        'config': 'tomoe1',
+        'config': 'mumu-0',
         'status': 'finished',
         'finished': finishedEpoch,
         'stats': {
@@ -572,24 +594,24 @@ void main() {
       {
         'id': 'run_rr_ok',
         'task': 'RealmRaid',
-        'config': 'tomoe1',
+        'config': 'mumu-0',
         'status': 'finished',
         'finished': finishedEpoch,
         'stats': {'reason': 'battle_settled', 'recommended_next_run': '2026-12-09T09:00:00+08:00'},
       },
     ]);
     expect(idleSync, isTrue);
-    final dgCfg = ctrl.profiles['tomoe1']!.configFor('Delegation');
+    final dgCfg = ctrl.profiles['mumu-0']!.configFor('Delegation');
     expect(dgCfg.nextRun.difference(backoffTarget).inMinutes.abs() <= 1, isTrue);
     expect(dgCfg.scheduleHint, contains('委派无事可做'));
     expect(dgCfg.lastSyncedRunId, 'run_dg_idle');
-    expect(ctrl.profiles['tomoe1']!.configFor('RealmRaid').lastSyncedRunId, isNot('run_rr_ok'));
+    expect(ctrl.profiles['mumu-0']!.configFor('RealmRaid').lastSyncedRunId, isNot('run_rr_ok'));
 
     // 5. mergeRemoteData ingests persisted backend dynamic_next_runs across restarts.
     ctrl.mergeRemoteData(nativeSchedules: {
       'enabled': false,
       'dynamic_next_runs': {
-        'tomoe2': {
+        'mumu-1': {
           'KekkaiActivation': {
             'run_id': 'run_ka_remote',
             'next_run': '2026-12-04 03:30:00',
@@ -599,7 +621,7 @@ void main() {
         },
       },
     });
-    final ka2 = ctrl.profiles['tomoe2']!.configFor('KekkaiActivation');
+    final ka2 = ctrl.profiles['mumu-1']!.configFor('KekkaiActivation');
     expect(ka2.nextRun, DateTime(2026, 12, 4, 3, 30, 0));
     expect(ka2.scheduleHint, contains('18:00:00'));
 
@@ -613,7 +635,8 @@ void main() {
     final now = DateTime(2026, 12, 3, 10, 0, 0);
 
     final ctrl = OasxSchedulerController(storageFile: file);
-    ctrl.selectProfile('tomoe2');
+    ctrl.addProfile('mumu-1');
+    ctrl.selectProfile('mumu-1');
     for (final cfg in ctrl.currentProfile.tasks.values) {
       cfg.enabled = false;
     }
@@ -624,48 +647,48 @@ void main() {
     }
 
     // All 5 enabled tasks must enter pending immediately (0 left in waiting).
-    final queued = ctrl.bulkQuickRunAll(profileName: 'tomoe2', now: now);
+    final queued = ctrl.bulkQuickRunAll(profileName: 'mumu-1', now: now);
     expect(queued, 5);
-    final snapAll = ctrl.snapshotFor(profileName: 'tomoe2', now: now);
+    final snapAll = ctrl.snapshotFor(profileName: 'mumu-1', now: now);
     expect(snapAll.pendingTasks.length, 5);
     expect(snapAll.waitingTasks, isEmpty);
 
     // Turning power on lets pickNextDueTask choose the first task in filter order.
-    ctrl.setPower('tomoe2', true);
-    final first = ctrl.pickNextDueTask('tomoe2', now: now);
+    ctrl.setPower('mumu-1', true);
+    final first = ctrl.pickNextDueTask('mumu-1', now: now);
     expect(first?.taskId, 'DailyTrifles');
 
     // Recording dispatch puts it in running; subsequent pick returns null while active.
-    ctrl.recordDispatchedRun('tomoe2', 'DailyTrifles', 'run_1', now: now);
-    expect(ctrl.pickNextDueTask('tomoe2', now: now), isNull);
-    final runningSnap = ctrl.snapshotFor(profileName: 'tomoe2', now: now);
+    ctrl.recordDispatchedRun('mumu-1', 'DailyTrifles', 'run_1', now: now);
+    expect(ctrl.pickNextDueTask('mumu-1', now: now), isNull);
+    final runningSnap = ctrl.snapshotFor(profileName: 'mumu-1', now: now);
     expect(runningSnap.runningTask?.taskId, 'DailyTrifles');
     expect(runningSnap.stateLabel, '调度运行中');
 
     // When run_1 finishes, reconcile advances DailyTrifles to waiting and picks AreaBoss next!
     final settled = ctrl.reconcileWithRuns([
-      {'id': 'run_1', 'task': 'DailyTrifles', 'config': 'tomoe2', 'status': 'done'},
+      {'id': 'run_1', 'task': 'DailyTrifles', 'config': 'mumu-1', 'status': 'done'},
     ], now: now.add(const Duration(minutes: 1)));
-    expect(settled, ['tomoe2']);
-    expect(ctrl.profiles['tomoe2']!.configFor('DailyTrifles').nextRun.isAfter(now.add(const Duration(minutes: 1))), isTrue);
-    final second = ctrl.pickNextDueTask('tomoe2', now: now.add(const Duration(minutes: 1)));
+    expect(settled, ['mumu-1']);
+    expect(ctrl.profiles['mumu-1']!.configFor('DailyTrifles').nextRun.isAfter(now.add(const Duration(minutes: 1))), isTrue);
+    final second = ctrl.pickNextDueTask('mumu-1', now: now.add(const Duration(minutes: 1)));
     expect(second?.taskId, 'AreaBoss');
 
     // When a run ends with 'stopped', powerEnabled automatically pauses to prevent immediate replay.
-    ctrl.recordDispatchedRun('tomoe2', 'AreaBoss', 'run_2', now: now.add(const Duration(minutes: 1)));
+    ctrl.recordDispatchedRun('mumu-1', 'AreaBoss', 'run_2', now: now.add(const Duration(minutes: 1)));
     ctrl.reconcileWithRuns([
-      {'id': 'run_2', 'task': 'AreaBoss', 'config': 'tomoe2', 'status': 'stopped'},
+      {'id': 'run_2', 'task': 'AreaBoss', 'config': 'mumu-1', 'status': 'stopped'},
     ], now: now.add(const Duration(minutes: 2)));
-    expect(ctrl.profiles['tomoe2']!.powerEnabled, isFalse);
+    expect(ctrl.profiles['mumu-1']!.powerEnabled, isFalse);
 
     // Persist with powerEnabled=true, then restore into fresh controller -> safety gate resets powerEnabled=false!
-    ctrl.setPower('tomoe2', true);
+    ctrl.setPower('mumu-1', true);
     await ctrl.persist();
     ctrl.dispose();
 
     final restored = OasxSchedulerController(storageFile: file);
     await restored.restore();
-    expect(restored.profiles['tomoe2']!.powerEnabled, isFalse);
+    expect(restored.profiles['mumu-1']!.powerEnabled, isFalse);
     restored.dispose();
   });
 
@@ -676,8 +699,9 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
 
     final api = _OasxMockApi();
-    final scheduler = OasxSchedulerController();
-    scheduler.selectProfile('tomoe2');
+    final scheduler = OasxSchedulerController()
+      ..addProfile('mumu-1')
+      ..selectProfile('mumu-1');
     final future = DateTime.now().add(const Duration(hours: 2));
     for (final cfg in scheduler.currentProfile.tasks.values) {
       cfg.enabled = false;
@@ -709,31 +733,31 @@ void main() {
     expect(find.text('全部立即执行'), findsOneWidget);
     expect(find.text('启动调度'), findsOneWidget);
 
-    // Clicking "全部立即执行" queues all enabled tasks AND immediately dispatches on tomoe2 (no goals/prepare!).
+    // Clicking "全部立即执行" queues all enabled tasks AND immediately dispatches on mumu-1 (no goals/prepare!).
     await tester.tap(find.text('全部立即执行'));
     await tester.pumpAndSettle();
-    expect(scheduler.profiles['tomoe2']!.powerEnabled, isTrue);
+    expect(scheduler.profiles['mumu-1']!.powerEnabled, isTrue);
     expect(api.calls.contains('goals/prepare'), isFalse);
     expect(api.runCalls.length, 1);
     expect(api.runCalls.single['task'], 'DailyTrifles');
-    expect(api.runCalls.single['config'], 'tomoe2');
+    expect(api.runCalls.single['config'], 'mumu-1');
     expect(api.runCalls.single['confirm_execution'], isTrue);
     expect(find.text('停止调度'), findsOneWidget);
 
-    // Clicking "停止调度" stops scheduler power AND requests backend stopTask on tomoe2.
+    // Clicking "停止调度" stops scheduler power AND requests backend stopTask on mumu-1.
     await tester.tap(find.text('停止调度'));
     await tester.pumpAndSettle();
-    expect(scheduler.profiles['tomoe2']!.powerEnabled, isFalse);
+    expect(scheduler.profiles['mumu-1']!.powerEnabled, isFalse);
     expect(api.stopCalls.length, 1);
     expect(api.stopCalls.single['task'], 'DailyTrifles');
-    expect(api.stopCalls.single['config'], 'tomoe2');
+    expect(api.stopCalls.single['config'], 'mumu-1');
 
     // Per-row ⚡ executes directly without preparing a Task Center goal.
     await tester.tap(find.byTooltip('立即执行此任务').first);
     await tester.pumpAndSettle();
     expect(api.calls.contains('goals/prepare'), isFalse);
     expect(api.runCalls.length, 2);
-    expect(api.runCalls.last['config'], 'tomoe2');
+    expect(api.runCalls.last['config'], 'mumu-1');
 
     await tester.pumpWidget(const SizedBox());
     scheduler.dispose();
@@ -753,6 +777,16 @@ void main() {
           'background': 'minimal',
           'character_motion': false,
           'messages': [],
+        })));
+    final schedFile = File('${folder.path}/oasx-scheduler.json');
+    await tester.runAsync(() => schedFile.writeAsString(jsonEncode({
+          'version': 1,
+          'active_profile': 'mumu-0',
+          'profiles': {
+            'mumu-0': ScriptProfileSchedule.seed('mumu-0').toJson(),
+          },
+          'flows': [],
+          'timers': [],
         })));
 
     final api = _OasxMockApi();
@@ -800,15 +834,16 @@ void main() {
   });
 
   test('failed task nextRetry stays anchored to finished timestamp and scheduled nextRun across polls', () {
-    final ctrl = OasxSchedulerController();
-    ctrl.selectProfile('tomoe2');
-    ctrl.setPower('tomoe2', true);
+    final ctrl = OasxSchedulerController()
+      ..addProfile('mumu-1')
+      ..selectProfile('mumu-1');
+    ctrl.setPower('mumu-1', true);
 
     final failedAt = DateTime(2026, 12, 4, 15, 35, 49);
     final failedEpoch = failedAt.millisecondsSinceEpoch / 1000.0;
     final expectedRetry = DateTime(2026, 12, 4, 16, 5, 49);
 
-    final cfg = ctrl.profiles['tomoe2']!.configFor('AreaBoss', now: failedAt)
+    final cfg = ctrl.profiles['mumu-1']!.configFor('AreaBoss', now: failedAt)
       ..enabled = true
       ..failureInterval = '00 00:30:00'
       ..nextRun = DateTime(2026, 12, 4, 15, 0, 0);
@@ -819,7 +854,7 @@ void main() {
           'id': 'run_fail_1',
           'task': 'AreaBoss',
           'name': '地域鬼王',
-          'config': 'tomoe2',
+          'config': 'mumu-1',
           'status': 'error',
           'started': failedEpoch - 60,
           'finished': failedEpoch,
@@ -830,17 +865,17 @@ void main() {
 
     // Repeated polls at later wall-clock times must NOT drift nextRetry forward.
     final snap1 = ctrl.snapshotFor(
-      profileName: 'tomoe2',
+      profileName: 'mumu-1',
       status: statusPayload,
       now: DateTime(2026, 12, 4, 15, 36, 10),
     );
     final snap2 = ctrl.snapshotFor(
-      profileName: 'tomoe2',
+      profileName: 'mumu-1',
       status: statusPayload,
       now: DateTime(2026, 12, 4, 15, 37, 52),
     );
     final snap3 = ctrl.snapshotFor(
-      profileName: 'tomoe2',
+      profileName: 'mumu-1',
       status: statusPayload,
       now: DateTime(2026, 12, 4, 15, 55, 0),
     );
@@ -852,7 +887,7 @@ void main() {
     expect(snap3.failedTasks.single.nextRetry, expectedRetry);
 
     // reconcileWithRuns also anchors cfg.nextRun on finished + failureInterval even if observed later.
-    ctrl.recordDispatchedRun('tomoe2', 'AreaBoss', 'run_fail_1', now: failedAt.subtract(const Duration(minutes: 1)));
+    ctrl.recordDispatchedRun('mumu-1', 'AreaBoss', 'run_fail_1', now: failedAt.subtract(const Duration(minutes: 1)));
     ctrl.reconcileWithRuns(
       List<Map<String, dynamic>>.from(statusPayload['runs'] as List),
       now: DateTime(2026, 12, 4, 15, 38, 0),
@@ -861,18 +896,18 @@ void main() {
 
     // Manual edit to task nextRun is reflected cleanly and does not drift.
     final manualRetry = DateTime(2026, 12, 4, 16, 45, 0);
-    ctrl.setTaskNextRun('AreaBoss', manualRetry, profileName: 'tomoe2');
+    ctrl.setTaskNextRun('AreaBoss', manualRetry, profileName: 'mumu-1');
     final snapManual = ctrl.snapshotFor(
-      profileName: 'tomoe2',
+      profileName: 'mumu-1',
       status: statusPayload,
       now: DateTime(2026, 12, 4, 15, 50, 0),
     );
     expect(snapManual.failedTasks.single.nextRetry, manualRetry);
 
     // When scheduler power is off, autoRetryScheduled becomes false while failedAt remains fixed.
-    ctrl.setPower('tomoe2', false);
+    ctrl.setPower('mumu-1', false);
     final snapOff = ctrl.snapshotFor(
-      profileName: 'tomoe2',
+      profileName: 'mumu-1',
       status: statusPayload,
       now: DateTime(2026, 12, 4, 15, 59, 0),
     );
@@ -880,21 +915,21 @@ void main() {
     expect(snapOff.failedTasks.single.failedAt, failedAt);
 
     // Missing finished/started timestamps must never fabricate a drifting now + 30m retry time.
-    ctrl.profiles['tomoe2']!.configFor('Pets', now: failedAt).enabled = false;
+    ctrl.profiles['mumu-1']!.configFor('Pets', now: failedAt).enabled = false;
     final noTsPayload = <String, dynamic>{
       'runs': [
         {
           'id': 'run_nots_1',
           'task': 'Pets',
           'name': '宠物',
-          'config': 'tomoe2',
+          'config': 'mumu-1',
           'status': 'blocked',
           'stats': {'blocking_reason': 'abstain'},
         },
       ],
     };
-    final snapNoTs1 = ctrl.snapshotFor(profileName: 'tomoe2', status: noTsPayload, now: DateTime(2026, 12, 4, 15, 40, 0));
-    final snapNoTs2 = ctrl.snapshotFor(profileName: 'tomoe2', status: noTsPayload, now: DateTime(2026, 12, 4, 15, 50, 0));
+    final snapNoTs1 = ctrl.snapshotFor(profileName: 'mumu-1', status: noTsPayload, now: DateTime(2026, 12, 4, 15, 40, 0));
+    final snapNoTs2 = ctrl.snapshotFor(profileName: 'mumu-1', status: noTsPayload, now: DateTime(2026, 12, 4, 15, 50, 0));
     expect(snapNoTs1.failedTasks.single.nextRetry, isNull);
     expect(snapNoTs2.failedTasks.single.nextRetry, isNull);
 
@@ -908,11 +943,12 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
 
     final api = _OasxMockApi();
-    final scheduler = OasxSchedulerController();
-    scheduler.selectProfile('tomoe2');
+    final scheduler = OasxSchedulerController()
+      ..addProfile('mumu-1')
+      ..selectProfile('mumu-1');
     final failedAt = DateTime(2026, 12, 4, 15, 35, 49);
     final failedEpoch = failedAt.millisecondsSinceEpoch / 1000.0;
-    scheduler.profiles['tomoe2']!.configFor('AreaBoss', now: failedAt)
+    scheduler.profiles['mumu-1']!.configFor('AreaBoss', now: failedAt)
       ..enabled = true
       ..failureInterval = '00 00:30:00'
       ..nextRun = DateTime(2026, 12, 4, 16, 5, 49);
@@ -923,7 +959,7 @@ void main() {
           'id': 'run_ui_fail',
           'task': 'AreaBoss',
           'name': '地域鬼王',
-          'config': 'tomoe2',
+          'config': 'mumu-1',
           'status': 'error',
           'started': failedEpoch - 45,
           'finished': failedEpoch,
@@ -951,12 +987,71 @@ void main() {
     expect(find.text('地域鬼王  ·  失败于 2026-12-04 15:35:49（未开调度）'), findsOneWidget);
 
     // Turn scheduler power ON -> displays fixed nextRetry anchored to finished + 30m.
-    scheduler.setPower('tomoe2', true);
+    scheduler.setPower('mumu-1', true);
     await tester.pumpAndSettle();
     expect(find.text('地域鬼王  ·  计划重试 2026-12-04 16:05:49'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox());
     scheduler.dispose();
     api.close();
+  });
+
+  test('Fresh scheduler has zero hardcoded tomoe1/tomoe2 and syncDetectedProfiles prunes legacy ghost profiles', () async {
+    final folder = await Directory.systemTemp.createTemp('tomoe-ghost-prune-');
+    addTearDown(() => folder.delete(recursive: true));
+    final file = File('${folder.path}/oasx-scheduler.json');
+
+    // 1. Fresh install has zero hardcoded profiles.
+    final fresh = OasxSchedulerController(storageFile: file);
+    expect(fresh.profiles, isEmpty);
+    expect(fresh.activeProfile, isEmpty);
+    expect(fresh.flows.every((f) => f.profiles.isEmpty), isTrue);
+    fresh.dispose();
+
+    // 2. Existing user upgrading from v0.7.2 with legacy tomoe1/tomoe2 on disk.
+    await file.writeAsString(jsonEncode({
+      'version': 1,
+      'active_profile': 'tomoe1',
+      'profiles': {
+        'tomoe1': ScriptProfileSchedule.seed('tomoe1').toJson(),
+        'tomoe2': ScriptProfileSchedule.seed('tomoe2').toJson(),
+        'mumu-1': ScriptProfileSchedule.seed('mumu-1').toJson(),
+      },
+      'flows': [
+        {
+          'id': 'daily_chain',
+          'name': '日常收菜全链',
+          'tasks': ['DailyTrifles'],
+          'profiles': ['tomoe1', 'tomoe2'],
+        },
+      ],
+      'timers': [],
+    }));
+    final upgraded = OasxSchedulerController(storageFile: file);
+    await upgraded.restore();
+    expect(upgraded.profiles.keys, containsAll(['tomoe1', 'tomoe2', 'mumu-1']));
+
+    // Backend detects only mumu-0 & mumu-1 -> legacy tomoe1/tomoe2 are auto-pruned.
+    final changed = upgraded.syncDetectedProfiles(
+      const ['mumu-0', 'mumu-1'],
+      preferredActive: 'mumu-1',
+    );
+    expect(changed, isTrue);
+    expect(upgraded.profiles.keys.toSet(), {'mumu-0', 'mumu-1'});
+    expect(upgraded.activeProfile, 'mumu-1');
+    expect(upgraded.flows.single.profiles, isEmpty);
+    await upgraded.persist();
+
+    // 3. On the author's own PC where tomoe1/tomoe2 ARE detected, they are preserved untouched.
+    final author = OasxSchedulerController()
+      ..addProfile('tomoe1')
+      ..addProfile('tomoe2')
+      ..selectProfile('tomoe1');
+    author.syncDetectedProfiles(const ['tomoe1', 'tomoe2'], preferredActive: 'tomoe1');
+    expect(author.profiles.keys.toSet(), {'tomoe1', 'tomoe2'});
+    expect(author.activeProfile, 'tomoe1');
+
+    upgraded.dispose();
+    author.dispose();
   });
 }

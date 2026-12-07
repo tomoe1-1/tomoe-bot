@@ -122,7 +122,8 @@ class _PlansState extends State<Plans> {
   }
 
   Future<void> _loadOasConfigSummary({bool force = false}) async {
-    final prof = widget.scheduler.activeProfile.trim().isEmpty ? 'tomoe1' : widget.scheduler.activeProfile.trim();
+    final prof = widget.scheduler.activeProfile.trim();
+    if (prof.isEmpty) return;
     if (!force && _oasSummaryProfile == prof && _oasConfigSummary.isNotEmpty) return;
     _oasSummaryProfile = prof;
     try {
@@ -516,11 +517,11 @@ class _PlansState extends State<Plans> {
   }
 
   String _suggestNextProfileName() {
-    var idx = widget.scheduler.profiles.length + 1;
-    while (widget.scheduler.profiles.containsKey('tomoe$idx')) {
+    var idx = 0;
+    while (widget.scheduler.profiles.containsKey('mumu-$idx')) {
       idx++;
     }
-    return 'tomoe$idx';
+    return 'mumu-$idx';
   }
 
   Future<void> _showProfileDialog({String? editingName}) async {
@@ -548,7 +549,7 @@ class _PlansState extends State<Plans> {
                   autofocus: true,
                   decoration: InputDecoration(
                     labelText: '配置名称',
-                    hintText: '例如：tomoe3 或 主号',
+                    hintText: '例如：mumu-0、ld-0 或 主号',
                     errorText: errorText,
                     filled: true,
                     fillColor: const Color(0x18FFFFFF),
@@ -2327,7 +2328,7 @@ class _PlansState extends State<Plans> {
     final title = chineseTaskName(id);
     final hasScheduler = id != 'Script' && id != 'GlobalGame';
     final activeProfile = widget.scheduler.activeProfile.trim().isEmpty
-        ? 'tomoe1'
+        ? (widget.scheduler.profiles.isNotEmpty ? widget.scheduler.profiles.keys.first : '')
         : widget.scheduler.activeProfile.trim();
 
     Widget argRow(String name, String desc, Widget control) => Padding(

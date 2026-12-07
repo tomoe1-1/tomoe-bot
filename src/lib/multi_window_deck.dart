@@ -89,10 +89,15 @@ class _MultiWindowGoalDeckState extends State<MultiWindowGoalDeck> {
     for (final p in widget.allGoals.keys) {
       add(p);
     }
-    for (final p in widget.schedulerProfiles) {
-      add(p);
+    // Only fall back to local scheduler profiles when no live emulator/goal data is present.
+    if (ordered.isEmpty) {
+      for (final p in widget.schedulerProfiles) {
+        add(p);
+      }
     }
-    if (ordered.isEmpty) add(widget.activeProfile.isEmpty ? 'tomoe1' : widget.activeProfile);
+    if (ordered.isEmpty && widget.activeProfile.trim().isNotEmpty) {
+      add(widget.activeProfile);
+    }
     return ordered;
   }
 
@@ -704,24 +709,38 @@ class _MultiWindowGoalDeckState extends State<MultiWindowGoalDeck> {
           ],
           if (!_collapsed) ...[
             const SizedBox(height: 10),
-            LayoutBuilder(
-              builder: (_, constraints) {
-                final cols = constraints.maxWidth >= 980 ? 3 : (constraints.maxWidth >= 600 ? 2 : 1);
-                final spacing = 10.0;
-                final cardWidth = (constraints.maxWidth - spacing * (cols - 1)) / cols;
-                return Wrap(
-                  spacing: spacing,
-                  runSpacing: spacing,
-                  children: [
-                    for (final p in profiles)
-                      SizedBox(
-                        width: cardWidth,
-                        child: _buildWindowCard(p),
-                      ),
-                  ],
-                );
-              },
-            ),
+            if (profiles.isEmpty)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+                decoration: BoxDecoration(
+                  color: const Color(0x140C1622),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: kTomoeLine),
+                ),
+                child: const Text(
+                  '暂未检测到本机模拟器或 ADB 窗口。请先启动 MuMu / 雷电模拟器，或点击上方「管理多开/雷电/ADB」刷新检测或手动绑定设备。',
+                  style: TextStyle(fontSize: 12, color: Colors.white60),
+                ),
+              )
+            else
+              LayoutBuilder(
+                builder: (_, constraints) {
+                  final cols = constraints.maxWidth >= 980 ? 3 : (constraints.maxWidth >= 600 ? 2 : 1);
+                  final spacing = 10.0;
+                  final cardWidth = (constraints.maxWidth - spacing * (cols - 1)) / cols;
+                  return Wrap(
+                    spacing: spacing,
+                    runSpacing: spacing,
+                    children: [
+                      for (final p in profiles)
+                        SizedBox(
+                          width: cardWidth,
+                          child: _buildWindowCard(p),
+                        ),
+                    ],
+                  );
+                },
+              ),
           ],
         ],
       ),

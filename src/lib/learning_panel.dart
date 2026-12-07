@@ -21,8 +21,8 @@ class LearningPanel extends StatefulWidget {
     required this.api,
     this.active = false,
     this.onTasksChanged,
-    this.activeProfile = 'tomoe1',
-    this.availableProfiles = const ['tomoe1'],
+    this.activeProfile = '',
+    this.availableProfiles = const [],
   });
 
   @override
@@ -41,7 +41,12 @@ class LearningPanelState extends State<LearningPanel> {
 
   String get _effectiveInspectProfile {
     final chosen = (selectedInspectProfile ?? widget.activeProfile).trim();
-    return chosen.isEmpty ? 'tomoe1' : chosen;
+    if (chosen.isNotEmpty) return chosen;
+    for (final p in widget.availableProfiles) {
+      final c = p.trim();
+      if (c.isNotEmpty) return c;
+    }
+    return '';
   }
 
   List<String> get _inspectProfileOptions {
@@ -50,7 +55,6 @@ class LearningPanelState extends State<LearningPanel> {
       final c = p.trim();
       if (c.isNotEmpty && !opts.contains(c)) opts.add(c);
     }
-    if (opts.isEmpty) opts.add('tomoe1');
     return opts;
   }
 
@@ -550,6 +554,10 @@ class LearningPanelState extends State<LearningPanel> {
   Future<void> inspectCurrentScreen() async {
     if (permBusy) return;
     final prof = _effectiveInspectProfile;
+    if (prof.isEmpty) {
+      setState(() => notice = '暂未检测到本机模拟器窗口，请先启动模拟器或手动绑定设备。');
+      return;
+    }
     setState(() => permBusy = true);
     try {
       final res = await widget.api.botScreen(profile: prof);
@@ -575,6 +583,10 @@ class LearningPanelState extends State<LearningPanel> {
   Future<void> runSafeSelfHeal() async {
     if (permBusy) return;
     final prof = _effectiveInspectProfile;
+    if (prof.isEmpty) {
+      setState(() => notice = '暂未检测到本机模拟器窗口，请先启动模拟器或手动绑定设备。');
+      return;
+    }
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
@@ -1014,7 +1026,10 @@ class LearningPanelState extends State<LearningPanel> {
                       label: const Text('上传截图全文 OCR 检测'),
                     ),
                     DropdownButton<String>(
-                      value: _effectiveInspectProfile,
+                      value: _inspectProfileOptions.contains(_effectiveInspectProfile)
+                          ? _effectiveInspectProfile
+                          : null,
+                      hint: const Text('未检测到窗口', style: TextStyle(fontSize: 12, color: Colors.white54)),
                       isDense: true,
                       items: [
                         for (final p in _inspectProfileOptions)
@@ -1025,9 +1040,15 @@ class LearningPanelState extends State<LearningPanel> {
                       },
                     ),
                     OutlinedButton.icon(
-                      onPressed: permBusy || botPerms['screenshot_vision'] != true ? null : inspectCurrentScreen,
+                      onPressed: permBusy || botPerms['screenshot_vision'] != true || _effectiveInspectProfile.isEmpty
+                          ? null
+                          : inspectCurrentScreen,
                       icon: const Icon(Icons.visibility_outlined, size: 17),
-                      label: Text('实时真机只读识图（$_effectiveInspectProfile）'),
+                      label: Text(
+                        _effectiveInspectProfile.isEmpty
+                            ? '实时真机只读识图（未检测到窗口）'
+                            : '实时真机只读识图（$_effectiveInspectProfile）',
+                      ),
                     ),
                     if (visionBusy || permBusy)
                       const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),

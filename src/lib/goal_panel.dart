@@ -59,7 +59,7 @@ class GoalPanel extends StatefulWidget {
     this.onAllGoalsChanged,
     this.autoRunMode = false,
     this.onAutoRunModeChanged,
-    this.activeProfile = 'tomoe1',
+    this.activeProfile = '',
   });
   @override
   State<GoalPanel> createState() => GoalPanelState();
@@ -117,7 +117,7 @@ class GoalPanelState extends State<GoalPanel> {
     super.dispose();
   }
 
-  String get _effectiveProfile => widget.activeProfile.trim().isEmpty ? 'tomoe1' : widget.activeProfile.trim();
+  String get _effectiveProfile => widget.activeProfile.trim();
 
   void _emitAllGoalsFrom(Map<String, dynamic> data) {
     final raw = data['goals'];
@@ -135,13 +135,13 @@ class GoalPanelState extends State<GoalPanel> {
     loading = true;
     try {
       final prof = _effectiveProfile;
-      final endpoint = prof == 'tomoe1'
+      final endpoint = (prof.isEmpty || prof == 'tomoe1')
           ? 'goals/current'
           : 'goals/current?profile=${Uri.encodeQueryComponent(prof)}';
       final data = await widget.api.control(endpoint);
       if (mounted) {
         Map<String, dynamic>? next;
-        if (data['goals'] is Map) {
+        if (data['goals'] is Map && prof.isNotEmpty) {
           final rawForProf = (data['goals'] as Map)[prof];
           if (rawForProf is Map) {
             next = Map<String, dynamic>.from(rawForProf);
@@ -178,14 +178,12 @@ class GoalPanelState extends State<GoalPanel> {
     if (busy) return;
     setState(() => busy = true);
     try {
-      final targetProfile = (profile ?? widget.activeProfile).trim().isEmpty
-          ? 'tomoe1'
-          : (profile ?? widget.activeProfile).trim();
+      final targetProfile = (profile ?? widget.activeProfile).trim();
       final data = await widget.api.control('goals/prepare', {
         'steps': steps,
         'max_actions': budget,
         'text': text,
-        'config': targetProfile,
+        if (targetProfile.isNotEmpty) 'config': targetProfile,
       });
       if (mounted) {
         final next = Map<String, dynamic>.from(data['goal']);
