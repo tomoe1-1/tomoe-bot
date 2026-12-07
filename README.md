@@ -5,7 +5,7 @@
   中文对话优先 · 43 任务液态神经网络（Liquid CfC） · 本地 ONNX PP-OCRv6 + OpenCV 视觉融合 · 多实例调度 · 协同进化与热更新
 </p>
 > 交流Q群 878757359
-> 当前版本：**`0.7.2+30`**（Windows 10 / 11 x64）
+> 当前版本：**`0.7.3+31`**（Windows 10 / 11 x64）
 > 配套后端引擎仓库：[**tomoe1-1/tomoe-ai**](https://github.com/tomoe1-1/tomoe-ai)
 
 ---
@@ -132,7 +132,7 @@ flowchart LR
 
 ### 方式 1：直接下载预编译部署包（推荐）
 
-1. 前往本仓库 [**Releases 页面**](https://github.com/tomoe1-1/tomoe-bot/releases/latest) 下载 `tomoe-bot-0.7.2+30-win64.zip`。
+1. 前往本仓库 [**Releases 页面**](https://github.com/tomoe1-1/tomoe-bot/releases/latest) 下载 `tomoe-bot-0.7.3+31-win64.zip`。
 2. 解压后运行包内 `deploy.ps1` 可安全覆盖升级（自动校验 SHA-256、自动备份旧版并保留所有本地数据），或直接双击 `启动-tomoe-bot.bat` 使用。
 3. 详细部署、升级与回滚步骤见 [DEPLOY.md](./DEPLOY.md)。
 

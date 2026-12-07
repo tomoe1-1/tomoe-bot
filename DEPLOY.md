@@ -1,4 +1,4 @@
-# tomoe-bot 0.7.2+30 部署指南（Windows x64）
+# tomoe-bot 0.7.3+31 部署指南（Windows x64）
 
 本部署包对应 **`tomoe-ai`** 最新架构（含 43 任务 Liquid CfC 小模型、内置本地 ONNX `PP-OCRv6_medium` + `OpenCV` 视觉融合引擎、双向协同进化与 SHA-256 在线热更新 / 一键回滚、`TOMOE_PORT` 自定义端口及独立发行版目录布局 `engine/` + `bot/`）。
 
@@ -8,7 +8,7 @@
 
 | 文件 / 目录 | 说明 |
 | --- | --- |
-| `tomoe-bot.exe` | Flutter Windows x64 Release 主程序（`0.7.2+30`） |
+| `tomoe-bot.exe` | Flutter Windows x64 Release 主程序（`0.7.3+31`） |
 | `flutter_windows.dll` / `*_plugin.dll` | Flutter 桌面运行时与窗口插件依赖 |
 | `data\` | AOT 运行时 `app.so`、`icudtl.dat` 与全部界面/立绘资源 |
 | `start_model.py` | 可移植服务拉起脚本（自动识别 `TOMOE_BOT_HOME` / `TOMOE_AI_HOME` / `TOMOE_PORT` 及 `../engine`、`../tomoe-ai`） |
@@ -33,11 +33,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy.ps1 -TargetDir "F:\
 powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy.ps1 -TargetDir "F:\tomoe-bot" -ForceStop -Launch
 ```
 
-> **数据保护保证**：`deploy.ps1` 仅替换可执行程序、DLL、`data\` 与启动脚本，**绝对不会覆盖**本地聊天记录、实例调度配置与任务状态文件。升级前会自动将旧版程序与 `data\` 备份至 `<TargetDir>\backups\pre-0.7.2+30-<时间戳>\`。
+> **数据保护保证**：`deploy.ps1` 仅替换可执行程序、DLL、`data\` 与启动脚本，**绝对不会覆盖**本地聊天记录、实例调度配置与任务状态文件。升级前会自动将旧版程序与 `data\` 备份至 `<TargetDir>\backups\pre-0.7.3+31-<时间戳>\`。
 
 ### 方式 B：绿色免安装 / 配合集成发行版使用
 
-1. 将 `tomoe-bot-0.7.2+30-win64.zip` 解压到任意目录，或直接放于集成发行版 `<ReleaseRoot>\bot\` 目录中（自动识别同级 `..\engine`）。
+1. 将 `tomoe-bot-0.7.3+31-win64.zip` 解压到任意目录，或直接放于集成发行版 `<ReleaseRoot>\bot\` 目录中（自动识别同级 `..\engine`）。
 2. 如需更换控制端端口，可设置环境变量 `TOMOE_PORT=22280`，或在客户端左下角「连接设置」中配置控制端地址。
 3. 双击 `启动-tomoe-bot.bat`（仅打开前端，绝不自动触发游戏操作）。
 
@@ -54,4 +54,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy.ps1 -TargetDir "F:\
 
 ## 四、回滚方法
 
-如需回退，将 `<TargetDir>\backups\pre-0.7.2+30-<时间戳>\` 下的 `tomoe-bot.exe`、`*.dll` 与 `data\` 覆盖回 `<TargetDir>` 即可。
+如需回退，将 `<TargetDir>\backups\pre-0.7.3+31-<时间戳>\` 下的 `tomoe-bot.exe`、`*.dll` 与 `data\` 覆盖回 `<TargetDir>` 即可。

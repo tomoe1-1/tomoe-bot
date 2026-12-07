@@ -1,4 +1,4 @@
-﻿# tomoe-bot 0.7.2+30 安全安装 / 覆盖升级脚本（UTF-8 with BOM）
+﻿# tomoe-bot 0.7.3+31 安全安装 / 覆盖升级脚本（UTF-8 with BOM）
 param(
     [string]$TargetDir = "F:\tomoe-bot",
     [switch]$ForceStop,
@@ -8,7 +8,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $srcDir = $PSScriptRoot
-$version = "0.7.2+30"
+$version = "0.7.3+31"
 $targetFull = [System.IO.Path]::GetFullPath($TargetDir)
 
 Write-Host "=== tomoe-bot $version 安全部署工具 ===" -ForegroundColor Cyan

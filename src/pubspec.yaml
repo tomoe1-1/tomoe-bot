@@ -1,7 +1,7 @@
 name: tomoe_bot
 description: Tomoe model desktop workbench, based on the OASX Flutter shell.
 publish_to: none
-version: 0.7.2+30
+version: 0.7.3+31
 environment:
   sdk: '>=3.9.0 <4.0.0'
 dependencies:
