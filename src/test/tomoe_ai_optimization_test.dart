@@ -533,6 +533,48 @@ void main() {
       await tester.pumpWidget(const SizedBox());
       api.close();
     });
+
+    testWidgets('auto-refreshes every 30 minutes while active and pauses when inactive', (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final api = _Phase5MockApi();
+
+      int trainStatusCalls() => api.calls.where((c) => c.$1 == 'train/status').length;
+
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: LearningPanel(api: api, active: true))));
+      await tester.pumpAndSettle();
+      expect(trainStatusCalls(), 1);
+
+      // 29 minutes: no auto-refresh yet.
+      await tester.pump(const Duration(minutes: 29));
+      await tester.pumpAndSettle();
+      expect(trainStatusCalls(), 1);
+
+      // 30 minutes reached: automatically refreshes once.
+      await tester.pump(const Duration(minutes: 1));
+      await tester.pumpAndSettle();
+      expect(trainStatusCalls(), 2);
+
+      // Deactivating pauses timer — no extra calls even after 60 minutes.
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: LearningPanel(api: api, active: false))));
+      await tester.pump(const Duration(minutes: 60));
+      await tester.pumpAndSettle();
+      expect(trainStatusCalls(), 2);
+
+      // Returning to active refreshes immediately and restarts 30-minute timer.
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: LearningPanel(api: api, active: true))));
+      await tester.pumpAndSettle();
+      expect(trainStatusCalls(), 3);
+
+      await tester.pump(const Duration(minutes: 30));
+      await tester.pumpAndSettle();
+      expect(trainStatusCalls(), 4);
+
+      await tester.pumpWidget(const SizedBox());
+      api.close();
+    });
   });
 
   group('GoalPanel live courtyard & terminal reason badges', () {

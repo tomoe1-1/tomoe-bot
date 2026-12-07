@@ -553,6 +553,38 @@ void main() {
     expect(secondSync, isFalse);
     expect(ctrl.profiles['tomoe1']!.configFor('KekkaiActivation').nextRun, manualNext);
 
+    // 4b. Idle backoff receipts (Delegation nothing_to_do) push nextRun out 8h for any task;
+    //     receipts without a backoff_* source keep the normal fixed interval behaviour.
+    final backoffTarget = DateTime(2026, 12, 3, 9, 0, 0);
+    final idleSync = ctrl.syncFromRunReceipts([
+      {
+        'id': 'run_dg_idle',
+        'task': 'Delegation',
+        'config': 'tomoe1',
+        'status': 'finished',
+        'finished': finishedEpoch,
+        'stats': {
+          'reason': 'nothing_to_do',
+          'next_run_source': 'backoff_delegation_idle_8h',
+          'recommended_next_run': '2026-12-03T09:00:00+08:00',
+        },
+      },
+      {
+        'id': 'run_rr_ok',
+        'task': 'RealmRaid',
+        'config': 'tomoe1',
+        'status': 'finished',
+        'finished': finishedEpoch,
+        'stats': {'reason': 'battle_settled', 'recommended_next_run': '2026-12-09T09:00:00+08:00'},
+      },
+    ]);
+    expect(idleSync, isTrue);
+    final dgCfg = ctrl.profiles['tomoe1']!.configFor('Delegation');
+    expect(dgCfg.nextRun.difference(backoffTarget).inMinutes.abs() <= 1, isTrue);
+    expect(dgCfg.scheduleHint, contains('委派无事可做'));
+    expect(dgCfg.lastSyncedRunId, 'run_dg_idle');
+    expect(ctrl.profiles['tomoe1']!.configFor('RealmRaid').lastSyncedRunId, isNot('run_rr_ok'));
+
     // 5. mergeRemoteData ingests persisted backend dynamic_next_runs across restarts.
     ctrl.mergeRemoteData(nativeSchedules: {
       'enabled': false,

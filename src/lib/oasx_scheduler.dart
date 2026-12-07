@@ -827,13 +827,48 @@ class OasxSchedulerController extends ChangeNotifier {
     return '';
   }
 
+  /// Applies server-side idle backoff (e.g. Delegation nothing_to_do, RealmRaid no ticket,
+  /// RyouToppa no attackable target) so empty runs are not repeated on short fixed intervals.
+  bool _applyIdleBackoffReceipt(Map<String, dynamic> r, String tid, {DateTime? now}) {
+    if (tid.isEmpty) return false;
+    final st = '${r['status'] ?? ''}'.trim();
+    if (st != 'finished' && st != 'done') return false;
+    final runId = '${r['id'] ?? ''}'.trim();
+    if (runId.isEmpty) return false;
+    final stats = r['stats'] is Map ? Map<String, dynamic>.from(r['stats'] as Map) : const <String, dynamic>{};
+    final source = '${stats['next_run_source'] ?? ''}'.trim();
+    if (!source.startsWith('backoff_')) return false;
+    final target = tryParseOasxDateTime('${stats['recommended_next_run'] ?? ''}');
+    if (target == null) return false;
+    final profName = '${r['config'] ?? 'tomoe1'}'.trim();
+    final p = profiles[profName] ?? (profName == 'tomoe1' ? currentProfileOrNull : null);
+    if (p == null) return false;
+    final applyKey = '${p.name}:$tid:$runId';
+    final cfg = p.configFor(tid, now: now);
+    if (cfg.lastSyncedRunId == runId || appliedDynamicRunIds.contains(applyKey)) return false;
+    cfg.nextRun = target;
+    const labels = {
+      'backoff_delegation_idle_8h': '委派无事可做 · 8小时后再看',
+      'backoff_realm_raid_no_ticket_3h': '突破券不足 · 3小时后再试',
+      'backoff_ryou_no_target_2h': '寮突破暂无可攻击目标 · 2小时后再试',
+      'backoff_game_exited_3m': '游戏闪退已重新拉起 · 3分钟后重试',
+    };
+    cfg.scheduleHint = labels[source] ?? '空跑退避 · 已顺延';
+    cfg.lastSyncedRunId = runId;
+    appliedDynamicRunIds.add(applyKey);
+    return true;
+  }
+
   /// Syncs dynamic `nextRun` for `KekkaiActivation` (by realm card duration) and `KekkaiUtilize` (6h foster timer)
   /// from finished run receipts reported by the control server.
   bool syncFromRunReceipts(Iterable<Map<String, dynamic>> runs, {DateTime? now}) {
     var changed = false;
     for (final r in runs) {
       final tid = '${r['task'] ?? ''}'.trim();
-      if (tid != 'KekkaiActivation' && tid != 'KekkaiUtilize') continue;
+      if (tid != 'KekkaiActivation' && tid != 'KekkaiUtilize') {
+        if (_applyIdleBackoffReceipt(r, tid, now: now)) changed = true;
+        continue;
+      }
       final st = '${r['status'] ?? ''}'.trim();
       if (st != 'finished' && st != 'done') continue;
       final runId = '${r['id'] ?? ''}'.trim();
@@ -1315,6 +1350,12 @@ class OasxSchedulerController extends ChangeNotifier {
             rawReason != 'wanted_unrevealed_mystery';
         final incomplete = isUnconfirmedOrFailureReason(rawReason) || explicitIncomplete;
         final hasFreshDynamic = cfg.lastSyncedRunId == tracked.runId && cfg.nextRun.isAfter(ref);
+        if (!hasFreshDynamic &&
+            tracked.taskId != 'KekkaiActivation' &&
+            tracked.taskId != 'KekkaiUtilize' &&
+            cfg.scheduleHint.isNotEmpty) {
+          cfg.scheduleHint = '';
+        }
         if (incomplete) {
           if (!hasFreshDynamic) {
             final endedAt = tryParseRunTimestamp(r['finished']) ?? tryParseRunTimestamp(r['started']) ?? ref;

@@ -150,6 +150,7 @@ String terminalReasonLabel(String? reason) {
     'circuit_breaker': '连续无变化触发熔断保护',
     'too_many_unsupported': '未知控件过多安全退出',
     'worker_timeout': '执行器超时退出',
+    'game_exited': '游戏闪退/退回桌面，已停止点击并重新拉起',
   };
   return map[raw] ?? map[raw.toLowerCase()] ?? raw;
 }
@@ -175,6 +176,7 @@ bool isUnconfirmedOrFailureReason(String? reason) {
     'fatal',
     'interrupted',
     'dependency_unavailable',
+    'game_exited',
     'user_stop',
     'timeout',
     'exception',

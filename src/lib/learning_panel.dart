@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
@@ -29,9 +30,12 @@ class LearningPanel extends StatefulWidget {
 }
 
 class LearningPanelState extends State<LearningPanel> {
+  static const Duration autoRefreshInterval = Duration(minutes: 30);
+
   int section = 0; // 0:飞轮 1:本地视觉·OCR 2:新界面发现 3:安全探索 4:新任务注册 5:混合决策 6:协同进化与更新
   bool initialized = false;
   bool loading = false;
+  Timer? _autoRefreshTimer;
   String notice = '';
   String? selectedInspectProfile;
 
@@ -112,6 +116,19 @@ class LearningPanelState extends State<LearningPanel> {
   bool distillBusy = false;
   int distillEpochs = 12;
 
+  void _syncAutoRefreshTimer() {
+    if (widget.active) {
+      _autoRefreshTimer ??= Timer.periodic(autoRefreshInterval, (_) {
+        if (mounted && widget.active && !loading) {
+          unawaited(refreshAll());
+        }
+      });
+    } else {
+      _autoRefreshTimer?.cancel();
+      _autoRefreshTimer = null;
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -119,19 +136,23 @@ class LearningPanelState extends State<LearningPanel> {
       initialized = true;
       refreshAll();
     }
+    _syncAutoRefreshTimer();
   }
 
   @override
   void didUpdateWidget(covariant LearningPanel old) {
     super.didUpdateWidget(old);
-    if (widget.active && (!initialized || old.api != widget.api)) {
+    if (widget.active && (!initialized || !old.active || old.api != widget.api)) {
       initialized = true;
       refreshAll();
     }
+    _syncAutoRefreshTimer();
   }
 
   @override
   void dispose() {
+    _autoRefreshTimer?.cancel();
+    _autoRefreshTimer = null;
     policyTarget.dispose();
     simPage.dispose();
     simTask.dispose();
