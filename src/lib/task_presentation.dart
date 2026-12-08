@@ -94,6 +94,7 @@ String terminalReasonLabel(String? reason) {
     'activated': '结界卡已激活',
     'already_activated': '结界卡此前已激活',
     'activation_unconfirmed': '结界挂卡激活未确认（未见邀请确认状态）',
+    'card_expired_uncollected': '旧结界卡已到期未收取（00:00:00），待收取后补挂',
     'no_card_available': '暂无可用结界卡',
     'no_cards': '暂无可用结界卡',
     'utilize_failed': '结界蹭卡未落地',
@@ -161,6 +162,7 @@ bool isUnconfirmedOrFailureReason(String? reason) {
   if (low == 'progress') return true;
   const bad = [
     'activation_unconfirmed',
+    'card_expired_uncollected',
     'utilize_failed',
     'wanted_unfinished',
     'wanted_seal_not_found',

@@ -813,6 +813,9 @@ class OasxSchedulerController extends ChangeNotifier {
   }) {
     final cleanRem = remainingText.trim();
     if (taskId == 'KekkaiActivation') {
+      if (source == 'card_expired_retry_10m') {
+        return '过期结界卡待收取 · 10分钟后重试';
+      }
       return cleanRem.isNotEmpty ? '按结界卡剩余 $cleanRem 自动排程' : '按结界卡时长动态排程';
     }
     if (taskId == 'KekkaiUtilize') {
@@ -895,13 +898,20 @@ class OasxSchedulerController extends ChangeNotifier {
         if (sec != null && sec > 0) {
           remDur = Duration(seconds: sec);
           remText = '${stats['ka_card_res_time'] ?? ''}'.trim();
-          if (remText.isEmpty) remText = formatHmsDuration(remDur);
+          if (remText.isEmpty && source != 'card_expired_retry_10m') {
+            remText = formatHmsDuration(remDur);
+          }
         } else {
           final parsed = parseHmsDuration('${stats['ka_card_res_time'] ?? ''}');
           if (parsed != null) {
             remDur = parsed;
             remText = '${stats['ka_card_res_time'] ?? ''}'.trim();
           }
+        }
+        final reason = '${stats['reason'] ?? stats['ku_stop'] ?? ''}'.trim().toLowerCase();
+        if (remDur == null && reason == 'card_expired_uncollected') {
+          remDur = const Duration(minutes: 10);
+          if (source.isEmpty) source = 'card_expired_retry_10m';
         }
         if (source.isEmpty) source = 'card_remaining_time';
       } else {
@@ -1426,20 +1436,28 @@ class OasxSchedulerController extends ChangeNotifier {
         final explicitIncomplete = stats['task_completed'] == false &&
             const ['WantedQuests', 'DailyTrifles', 'WeeklyPurchase'].contains(tracked.taskId) &&
             rawReason != 'wanted_unrevealed_mystery';
-        final incomplete = isUnconfirmedOrFailureReason(rawReason) || explicitIncomplete;
         final hasFreshDynamic = cfg.lastSyncedRunId == tracked.runId && cfg.nextRun.isAfter(ref);
+        final missingKekkaiDuration = tracked.taskId == 'KekkaiActivation' &&
+            rawReason == 'already_activated' &&
+            !hasFreshDynamic;
+        final incomplete = isUnconfirmedOrFailureReason(rawReason) ||
+            explicitIncomplete ||
+            missingKekkaiDuration;
         if (!hasFreshDynamic &&
             tracked.taskId != 'KekkaiActivation' &&
             tracked.taskId != 'KekkaiUtilize' &&
             cfg.scheduleHint.isNotEmpty) {
           cfg.scheduleHint = '';
         }
+        if (missingKekkaiDuration) {
+          cfg.scheduleHint = '未读到结界卡剩余时长 · 稍后复查';
+        }
         if (incomplete) {
           if (!hasFreshDynamic) {
             final endedAt = tryParseRunTimestamp(r['finished']) ?? tryParseRunTimestamp(r['started']) ?? ref;
             cfg.nextRun = endedAt.add(parseOasxTimeDelta(cfg.failureInterval, fallback: const Duration(minutes: 30)));
           }
-          final cnReason = terminalReasonLabel(rawReason);
+          final cnReason = missingKekkaiDuration ? '未读到结界卡剩余时长' : terminalReasonLabel(rawReason);
           lastDispatchNotice[prof] =
               '${chineseTaskName(tracked.taskId)} 未完成${cnReason.isNotEmpty ? '（$cnReason）' : ''}，下次重试 ${formatOasxShortNextTime(cfg.nextRun, now: ref)}';
         } else {

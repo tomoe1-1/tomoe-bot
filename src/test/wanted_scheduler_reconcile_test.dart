@@ -128,4 +128,75 @@ void main() {
     expect(cfg.nextRun, now.add(const Duration(minutes: 30)));
     expect(ctrl.lastDispatchNotice['tomoe2'], contains('未完成'));
   });
+
+  test('KekkaiActivation card_expired_uncollected retries in 10m and already_activated without duration retries in 30m', () {
+    final ctrl = OasxSchedulerController();
+    final now = DateTime(2026, 12, 8, 12, 32, 0);
+    ctrl.profiles['tomoe2'] = ScriptProfileSchedule.seed('tomoe2', now: now);
+    final cfg = ctrl.profiles['tomoe2']!.configFor('KekkaiActivation', now: now);
+    cfg.successInterval = '01 00:00:00';
+    cfg.failureInterval = '00 00:30:00';
+    cfg.scheduleHint = '按结界卡剩余 22:31:49 自动排程';
+
+    // 1. card_expired_uncollected with 10m retry backoff -> schedules +10m, NOT +24h
+    ctrl.recordDispatchedRun('tomoe2', 'KekkaiActivation', 'ka_exp', now: now);
+    ctrl.reconcileWithRuns([
+      {
+        'id': 'ka_exp',
+        'task': 'KekkaiActivation',
+        'config': 'tomoe2',
+        'status': 'done',
+        'finished': now.millisecondsSinceEpoch / 1000.0,
+        'stats': {
+          'reason': 'card_expired_uncollected',
+          'next_run_source': 'card_expired_retry_10m',
+          'next_run_seconds': 600,
+          'recommended_next_run': now.add(const Duration(minutes: 10)).toIso8601String(),
+        },
+      },
+    ], now: now.add(const Duration(seconds: 2)));
+    expect(cfg.nextRun, now.add(const Duration(minutes: 10)));
+    expect(cfg.scheduleHint, '过期结界卡待收取 · 10分钟后重试');
+    expect(ctrl.lastDispatchNotice['tomoe2'], contains('未完成'));
+    expect(isUnconfirmedOrFailureReason('card_expired_uncollected'), isTrue);
+
+    // 2. already_activated WITHOUT remaining time -> retries in 30m instead of jumping +24h with stale hint
+    final later = now.add(const Duration(minutes: 12));
+    ctrl.recordDispatchedRun('tomoe2', 'KekkaiActivation', 'ka_nodur', now: later);
+    ctrl.reconcileWithRuns([
+      {
+        'id': 'ka_nodur',
+        'task': 'KekkaiActivation',
+        'config': 'tomoe2',
+        'status': 'done',
+        'finished': later.millisecondsSinceEpoch / 1000.0,
+        'stats': {'reason': 'already_activated'},
+      },
+    ], now: later.add(const Duration(seconds: 2)));
+    expect(cfg.nextRun, later.add(const Duration(minutes: 30)));
+    expect(cfg.scheduleHint, '未读到结界卡剩余时长 · 稍后复查');
+    expect(ctrl.lastDispatchNotice['tomoe2'], contains('未完成'));
+
+    // 3. already_activated WITH valid remaining time (2h) -> schedules exact +2h and marks completed
+    final okAt = later.add(const Duration(minutes: 31));
+    ctrl.recordDispatchedRun('tomoe2', 'KekkaiActivation', 'ka_ok', now: okAt);
+    ctrl.reconcileWithRuns([
+      {
+        'id': 'ka_ok',
+        'task': 'KekkaiActivation',
+        'config': 'tomoe2',
+        'status': 'done',
+        'finished': okAt.millisecondsSinceEpoch / 1000.0,
+        'stats': {
+          'reason': 'already_activated',
+          'ka_card_res_time': '02:00:00',
+          'ka_card_res_seconds': 7200,
+          'recommended_next_run': okAt.add(const Duration(hours: 2)).toIso8601String(),
+        },
+      },
+    ], now: okAt.add(const Duration(seconds: 2)));
+    expect(cfg.nextRun, okAt.add(const Duration(hours: 2)));
+    expect(cfg.scheduleHint, contains('02:00:00'));
+    expect(ctrl.lastDispatchNotice['tomoe2'], contains('已完成'));
+  });
 }
