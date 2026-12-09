@@ -75,6 +75,7 @@ class _StubApi extends BotApi {
 void main() {
   tearDown(() {
     ModelLauncher.configuredAiHome = null;
+    ModelLauncher.restartStackOverride = null;
   });
 
   testWidgets('settings dialog saves custom Tomoe AI folder into state file cleanly', (tester) async {
@@ -191,6 +192,74 @@ void main() {
 
     await tester.tap(find.text('关闭'));
     await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    api.close();
+    await tester.runAsync(() => folder.delete(recursive: true));
+  });
+
+  testWidgets('top bar restart service button confirms and invokes ModelLauncher.restartStack', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1360, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final folder = await tester.runAsync(() => Directory.systemTemp.createTemp('tomoe-restart-ui-test-'));
+    final stateFile = File('${folder!.path}/state.json');
+    await tester.runAsync(() => stateFile.writeAsString(jsonEncode({
+          'base': 'http://127.0.0.1:22300',
+          'background': 'minimal',
+          'character_motion': false,
+          'messages': [],
+        })));
+
+    var restartCalled = false;
+    ModelLauncher.restartStackOverride = (
+      api, {
+      String? aiDir,
+      bool restartChat = true,
+      Duration timeout = const Duration(seconds: 35),
+      void Function(String status)? onProgress,
+    }) async {
+      restartCalled = true;
+      onProgress?.call('正在停止旧 Tomoe AI 服务…');
+      return const TomoeAiLaunchReport(
+        aiDir: 'F:/tomoe-ai',
+        controlOnline: true,
+        chatOnline: true,
+        controlStarted: true,
+        chatStarted: true,
+        message: 'Tomoe AI 服务已重启就绪（控制端已在线 · 对话网关已在线，未自动运行游戏任务）',
+      );
+    };
+
+    final api = _StubApi();
+    var restored = false;
+    await tester.pumpWidget(MaterialApp(
+      home: MediaQuery(
+        data: const MediaQueryData(size: Size(1360, 900), disableAnimations: true),
+        child: Workbench(
+          stateFile: stateFile,
+          apiOverride: api,
+          connectOnStart: false,
+          onHistoryRestored: () => restored = true,
+        ),
+      ),
+    ));
+    for (var i = 0; i < 50 && !restored; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+    }
+
+    final restartBtn = find.byKey(const ValueKey('restart_tomoe_ai_button'));
+    expect(restartBtn, findsOneWidget);
+    await tester.tap(restartBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.text('重启 Tomoe AI 服务'), findsOneWidget);
+    await tester.tap(find.text('确认重启'));
+    await tester.pumpAndSettle();
+
+    expect(restartCalled, isTrue);
+
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
     api.close();

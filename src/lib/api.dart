@@ -95,6 +95,18 @@ class BotApi {
     return data;
   }
 
+  /// 查询单次运行记录及事件缓冲（只读，用于报错日志排障导出）。
+  Future<Map<String, dynamic>> runDetail(String runId) async {
+    final rid = runId.trim();
+    if (rid.isEmpty) return <String, dynamic>{};
+    try {
+      return await control('runs/${Uri.encodeComponent(rid)}')
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {
+      return <String, dynamic>{};
+    }
+  }
+
   Future<Map<String, dynamic>> health() async {
     try {
       return await request('/health');

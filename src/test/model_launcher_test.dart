@@ -7,6 +7,7 @@ import 'package:tomoe_bot/model_launcher.dart';
 void main() {
   tearDown(() {
     ModelLauncher.configuredAiHome = null;
+    ModelLauncher.restartStackOverride = null;
   });
 
   test('local launch rejects remote servers and alternate ports', () {
@@ -86,5 +87,20 @@ void main() {
     } finally {
       await temp.delete(recursive: true);
     }
+  });
+
+  test('buildStopServicesPowerShell scopes strictly to Tomoe AI control/chat ports and processes', () {
+    final script = ModelLauncher.buildStopServicesPowerShell(controlPort: 22271, stopChat: true);
+    expect(script, contains('@(22271,22300)'));
+    expect(script, contains('run_server'));
+    expect(script, contains('start_model'));
+    expect(script, contains('chat_server'));
+    expect(script, isNot(contains('chess_pro')));
+    expect(script, isNot(contains('flywheel')));
+    expect(script, isNot(contains('tomoe-bot')));
+
+    final controlOnly = ModelLauncher.buildStopServicesPowerShell(controlPort: 22280, stopChat: false);
+    expect(controlOnly, contains('@(22280)'));
+    expect(controlOnly, isNot(contains('22300')));
   });
 }

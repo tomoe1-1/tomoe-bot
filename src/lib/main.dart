@@ -8,6 +8,7 @@ import 'package:window_manager/window_manager.dart';
 import 'api.dart';
 import 'bot_update_dialog.dart';
 import 'chat_content.dart';
+import 'error_log_exporter.dart';
 import 'goal_panel.dart';
 import 'emulator_manager_dialog.dart';
 import 'learning_panel.dart';
@@ -37,6 +38,7 @@ String agentStatus(String? state) => const {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  ErrorLogExporter.installGlobalErrorHooks();
   await windowManager.ensureInitialized();
   await windowManager.waitUntilReadyToShow(
     const WindowOptions(
@@ -137,7 +139,8 @@ class _WorkbenchState extends State<Workbench> {
   String? selected, image, busyTask;
   String connection = '正在连接', error = '', notice = '', query = '';
   bool sending = false, refreshing = false;
-  bool modelStarting = false, modelReady = false, aiStackStarting = false;
+  bool modelStarting = false, modelReady = false, aiStackStarting = false, aiStackRestarting = false;
+  bool exportingErrorLogs = false;
   String modelNotice = '';
   List<Map<String, dynamic>> availableModels = [];
   String selectedModel = '';
@@ -217,7 +220,8 @@ class _WorkbenchState extends State<Workbench> {
             .map((f) => Map<String, dynamic>.from(f))
             .toList();
       }
-    } catch (e) {
+    } catch (e, st) {
+      ErrorLogExporter.recordClientError('state_restore', e, st);
       notice = '本地记录读取失败：$e';
     }
     if (mounted) setState(() {});
@@ -458,7 +462,8 @@ class _WorkbenchState extends State<Workbench> {
           if (mounted) setState(() => notice = '代理进度保存失败：$e');
         }));
       }
-    } catch (e) {
+    } catch (e, st) {
+      ErrorLogExporter.recordClientError('connection', e, st);
       if (mounted) {
         setState(() {
           connection = '连接异常';
@@ -835,7 +840,8 @@ class _WorkbenchState extends State<Workbench> {
           unawaited(goalKey.currentState?.load());
         }
       }
-    } catch (e) {
+    } catch (e, st) {
+      ErrorLogExporter.recordClientError('chat', e, st);
       if (mounted) {
         setState(() => messages.add({'role': 'error', 'text': '请求未得到确认：$e\n未自动重发，请先查看运行状态。'}));
       }
@@ -1078,7 +1084,8 @@ class _WorkbenchState extends State<Workbench> {
       oasxScheduler.recordDispatchedRun(cleanProf, taskId, runId, oneShot: oneShot);
       _mergeRunRecordIntoStatus(rec);
       return (started: true, message: '已在 $cleanProf 开始执行「$taskTitle」');
-    } catch (e) {
+    } catch (e, st) {
+      ErrorLogExporter.recordClientError('scheduler_dispatch', '$cleanProf/$taskId: $e', st);
       final raw = '$e';
       final detail = _friendlyRunError(e);
       if (raw.contains('HTTP 409')) {
@@ -1422,7 +1429,8 @@ class _WorkbenchState extends State<Workbench> {
         unawaited(refreshLoop());
         unawaited(goalKey.currentState?.load());
       }
-    } catch (e) {
+    } catch (e, st) {
+      ErrorLogExporter.recordClientError('service_launch', e, st);
       final msg = 'Tomoe AI 拉起失败：$e';
       if (mounted) {
         setState(() {
@@ -1440,6 +1448,379 @@ class _WorkbenchState extends State<Workbench> {
         });
       }
     }
+  }
+
+  Future<void> restartTomoeAiServices({bool skipConfirm = false}) async {
+    if (aiStackStarting || modelStarting || aiStackRestarting) return;
+    if (!ModelLauncher.supportsControl(api.controlBase) && !ModelLauncher.supports(api.base)) {
+      const msg = '重启服务仅支持本机服务地址（127.0.0.1 / localhost），当前为远端地址。';
+      if (mounted) {
+        setState(() {
+          notice = msg;
+          modelNotice = msg;
+        });
+        _showToast(msg, isError: true);
+      }
+      return;
+    }
+    final aiDir = ModelLauncher.resolveAiHome(customTomoeAiDir);
+    final inspection = ModelLauncher.inspectAiHome(aiDir);
+    if (!inspection.isValid && ModelLauncher.restartStackOverride == null) {
+      final msg = 'Tomoe AI 目录无效（$aiDir）：${inspection.summary}';
+      if (mounted) {
+        setState(() {
+          notice = msg;
+          modelNotice = msg;
+        });
+        _showToast(msg, isError: true);
+      }
+      return;
+    }
+
+    if (!skipConfirm) {
+      final activeLabels = <String>[];
+      try {
+        final runsResp = await api.request('/game/status').timeout(const Duration(seconds: 2));
+        final list = (runsResp['runs'] as List? ?? const []);
+        for (final item in list) {
+          if (item is Map && '${item['status'] ?? ''}' == 'running') {
+            final t = '${item['name'] ?? item['task'] ?? '任务'}';
+            final cfg = '${item['config'] ?? ''}'.trim();
+            activeLabels.add(cfg.isNotEmpty ? '$t($cfg)' : t);
+          }
+        }
+      } catch (_) {
+        for (final entry in oasxScheduler.activeDispatches.entries) {
+          activeLabels.add('${entry.value}(${entry.key})');
+        }
+      }
+      if (!mounted) return;
+      final port = ModelLauncher.controlPortFor(api.controlBase);
+      final body = activeLabels.isNotEmpty
+          ? '检测到正在运行的任务：${activeLabels.join('、')}。\n重启 Tomoe AI 控制服务（:$port）与对话网关会中止当前任务并重新加载最新代码与配置，确认继续重启吗？'
+          : '将重启本机 Tomoe AI 控制服务（:$port）与对话网关（:22300），使最新代码与超时配置立即生效（不会自动运行游戏任务）。确认重启吗？';
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.restart_alt_rounded, size: 20, color: kTomoeCyan),
+              SizedBox(width: 8),
+              Text('重启 Tomoe AI 服务'),
+            ],
+          ),
+          content: Text(body),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')),
+            FilledButton.icon(
+              onPressed: () => Navigator.pop(c, true),
+              icon: const Icon(Icons.restart_alt_rounded, size: 16),
+              label: const Text('确认重启'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+    }
+
+    final localApi = BotApi(api.base, controlBase: customControlBase);
+    setState(() {
+      aiStackStarting = true;
+      aiStackRestarting = true;
+      modelStarting = true;
+      modelNotice = '正在重启 Tomoe AI 服务（不会自动运行游戏任务）…';
+      notice = modelNotice;
+    });
+    try {
+      final report = await ModelLauncher.restartStack(
+        localApi,
+        aiDir: aiDir,
+        restartChat: true,
+        timeout: const Duration(seconds: 35),
+        onProgress: (statusText) {
+          if (mounted) {
+            setState(() {
+              modelNotice = statusText;
+              notice = statusText;
+            });
+          }
+        },
+      );
+      if (!mounted) return;
+      var msg = report.message;
+      if (!report.controlOnline && ModelLauncher.supportsControl(api.controlBase)) {
+        final diag = await ModelLauncher.diagnostics(aiDir);
+        msg = '${report.message}\n$diag';
+      }
+      setState(() {
+        modelReady = report.chatOnline || report.controlOnline;
+        if (report.controlOnline) {
+          connection = '服务已连接';
+        }
+        modelNotice = msg;
+        notice = msg;
+      });
+      _showToast(
+        report.message,
+        isError: !report.controlOnline && ModelLauncher.supportsControl(api.controlBase),
+      );
+      if (widget.connectOnStart) {
+        unawaited(refresh());
+        unawaited(refreshLoop());
+        unawaited(goalKey.currentState?.load());
+      }
+    } catch (e, st) {
+      ErrorLogExporter.recordClientError('service_restart', e, st);
+      final msg = 'Tomoe AI 服务重启失败：$e';
+      if (mounted) {
+        setState(() {
+          modelNotice = msg;
+          notice = msg;
+        });
+        _showToast(msg, isError: true);
+      }
+    } finally {
+      localApi.close();
+      if (mounted) {
+        setState(() {
+          aiStackStarting = false;
+          aiStackRestarting = false;
+          modelStarting = false;
+        });
+      }
+    }
+  }
+
+  bool get _hasActiveErrorSignals {
+    if (error.trim().isNotEmpty) return true;
+    if (ErrorLogExporter.clientErrorCount > 0) return true;
+    final runs = (status['runs'] as List? ?? const []).whereType<Map>();
+    for (final r in runs) {
+      if (const ['error', 'blocked', 'failed'].contains('${r['status'] ?? ''}')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<void> exportErrorLogs() async {
+    if (exportingErrorLogs) return;
+    setState(() => exportingErrorLogs = true);
+    try {
+      final snap = oasxScheduler.snapshotFor(
+        status: status,
+        currentGoal: currentGoal,
+        windowGoals: windowGoals,
+        loop: loop,
+      );
+      final allFailed = <OasxFailedRowData>[...snap.failedTasks];
+      final seenFailed = allFailed.map((f) => f.runId).toSet();
+      for (final prof in oasxScheduler.profiles.keys) {
+        if (prof == snap.profileName) continue;
+        final other = oasxScheduler.snapshotFor(
+          profileName: prof,
+          status: status,
+          currentGoal: currentGoal,
+          windowGoals: windowGoals,
+          loop: loop,
+        );
+        for (final f in other.failedTasks) {
+          if (seenFailed.add(f.runId)) {
+            allFailed.add(f);
+          }
+        }
+      }
+
+      final outputDir = widget.stateFile != null
+          ? '${widget.stateFile!.parent.path}/exported-logs'
+          : null;
+      final result = await ErrorLogExporter.export(
+        api: api,
+        aiDir: customTomoeAiDir,
+        outputDir: outputDir,
+        connection: connection,
+        currentError: error,
+        modelNotice: modelNotice,
+        notice: notice,
+        modelReady: modelReady,
+        activeProfile: _activeProfileName,
+        status: status,
+        health: health,
+        updateStatus: updateStatus,
+        messages: messages,
+        schedulerFailedTasks: allFailed,
+        schedulerDispatchNotices: oasxScheduler.lastDispatchNotice,
+      );
+      if (!mounted) return;
+      setState(() {
+        exportingErrorLogs = false;
+        notice = '${result.summary}（${result.filePath}）';
+      });
+      _showToast(result.summary);
+      await _showErrorLogExportDialog(result);
+    } catch (e, st) {
+      ErrorLogExporter.recordClientError('log_export', e, st);
+      final msg = '报错日志导出失败：$e';
+      if (mounted) {
+        setState(() {
+          exportingErrorLogs = false;
+          notice = msg;
+        });
+        _showToast(msg, isError: true);
+      }
+    } finally {
+      if (mounted && exportingErrorLogs) setState(() => exportingErrorLogs = false);
+    }
+  }
+
+  Future<void> _showErrorLogExportDialog(ErrorLogExportResult result) async {
+    final sizeText = result.byteLength < 1024
+        ? '${result.byteLength} B'
+        : '${(result.byteLength / 1024).toStringAsFixed(1)} KB';
+    Widget statChip(String label, int count, Color color) => Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+          decoration: BoxDecoration(
+            color: (count > 0 ? color : Colors.white24).withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: (count > 0 ? color : Colors.white24).withValues(alpha: 0.45),
+            ),
+          ),
+          child: Text(
+            '$label：$count',
+            style: TextStyle(
+              fontSize: 11,
+              color: count > 0 ? color : Colors.white60,
+              fontWeight: count > 0 ? FontWeight.w600 : FontWeight.w400,
+            ),
+          ),
+        );
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: Row(
+          children: [
+            Icon(
+              result.totalErrorSignals > 0 ? Icons.bug_report_rounded : Icons.check_circle_outline_rounded,
+              size: 20,
+              color: result.totalErrorSignals > 0 ? Colors.orangeAccent : const Color(0xFF3DDC97),
+            ),
+            const SizedBox(width: 8),
+            const Expanded(child: Text('报错日志已一键导出')),
+          ],
+        ),
+        content: SizedBox(
+          width: 680,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(result.summary, style: const TextStyle(fontSize: 12.5, color: Colors.white)),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  statChip('异常任务', result.failedRunCount, Colors.redAccent),
+                  statChip('Worker 报错', result.workerErrorFileCount, Colors.orangeAccent),
+                  statChip('服务端报错', result.serverErrorBlockCount, Colors.amberAccent),
+                  statChip('客户端异常', result.clientErrorCount, kTomoeCyanSoft),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: const Color(0x225EC8E8),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: const Color(0x445EC8E8)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '导出文件路径（$sizeText · 已自动脱敏密钥）：',
+                      style: const TextStyle(fontSize: 11, color: Colors.white60),
+                    ),
+                    const SizedBox(height: 3),
+                    SelectableText(
+                      result.filePath,
+                      style: const TextStyle(fontFamily: 'Consolas', fontSize: 12, color: kTomoeCyanSoft),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 280),
+                child: Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0A111A),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: const Color(0x28FFFFFF)),
+                  ),
+                  child: SingleChildScrollView(
+                    child: SelectableText(
+                      result.content,
+                      style: const TextStyle(fontFamily: 'Consolas', fontSize: 11.5, height: 1.4, color: Colors.white70),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogCtx),
+            child: const Text('关闭'),
+          ),
+          OutlinedButton.icon(
+            key: const ValueKey('error_log_dialog_save_as_button'),
+            onPressed: () async {
+              final defaultName = result.filePath.split(RegExp(r'[/\\]')).last;
+              final dest = await FilePicker.platform.saveFile(
+                dialogTitle: '另存为报错日志',
+                fileName: defaultName,
+                type: FileType.custom,
+                allowedExtensions: const ['log', 'txt'],
+              );
+              if (dest == null || dest.trim().isEmpty) return;
+              try {
+                await File(dest).writeAsString(result.content, flush: true);
+                if (mounted) _showToast('已另存报错日志至：$dest');
+              } catch (e) {
+                if (mounted) _showToast('另存失败：$e', isError: true);
+              }
+            },
+            icon: const Icon(Icons.save_as_outlined, size: 15),
+            label: const Text('另存为…'),
+          ),
+          OutlinedButton.icon(
+            key: const ValueKey('error_log_dialog_copy_button'),
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: result.content));
+              if (mounted) _showToast('已复制报错日志到剪贴板');
+            },
+            icon: const Icon(Icons.copy_outlined, size: 15),
+            label: const Text('复制日志'),
+          ),
+          FilledButton.icon(
+            key: const ValueKey('error_log_dialog_reveal_button'),
+            onPressed: () async {
+              final ok = await ErrorLogExporter.revealInFileExplorer(result.filePath);
+              if (!ok && mounted) {
+                _showToast('无法打开文件管理器，请直接复制上方路径', isError: true);
+              }
+            },
+            icon: const Icon(Icons.folder_open_rounded, size: 15),
+            label: const Text('打开所在目录'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> pauseAgentLoop() async {
@@ -1488,7 +1869,7 @@ class _WorkbenchState extends State<Workbench> {
 
   Future<void> settings() async {
     final autoDetectedAi = ModelLauncher.autoDetectedAiHome();
-    final result = await showDialog<({String base, String control, String aiDir, bool launchNow, bool openApi})>(
+    final result = await showDialog<({String base, String control, String aiDir, bool launchNow, bool restartNow, bool openApi})>(
       context: context,
       builder: (c) => _ConnectionSettingsDialog(
         initialBase: api.base,
@@ -1540,7 +1921,9 @@ class _WorkbenchState extends State<Workbench> {
     } catch (e) {
       if (mounted) setState(() => notice = '设置保存失败：$e');
     }
-    if (result.launchNow) {
+    if (result.restartNow) {
+      await restartTomoeAiServices(skipConfirm: false);
+    } else if (result.launchNow) {
       await launchTomoeAiServices(force: true, showFeedback: true);
     } else {
       if (widget.connectOnStart) await refresh();
@@ -1808,20 +2191,30 @@ class _WorkbenchState extends State<Workbench> {
             ),
             if (error.isNotEmpty) ...[
               const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(
+              Tooltip(
+                message: '点击一键导出报错日志',
+                child: Material(
                   color: const Color(0x22FF5252),
                   borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: Colors.redAccent.withValues(alpha: 0.45)),
-                ),
-                child: const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.error_outline, size: 13, color: Colors.redAccent),
-                    SizedBox(width: 5),
-                    Text('后端离线', style: TextStyle(fontSize: 11, color: Colors.redAccent)),
-                  ],
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: exportingErrorLogs ? null : exportErrorLogs,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: Colors.redAccent.withValues(alpha: 0.45)),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.error_outline, size: 13, color: Colors.redAccent),
+                          SizedBox(width: 5),
+                          Text('后端离线 · 导出报错', style: TextStyle(fontSize: 11, color: Colors.redAccent)),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ],
@@ -1890,95 +2283,153 @@ class _WorkbenchState extends State<Workbench> {
                       padding: const EdgeInsets.fromLTRB(30, 22, 24, 16),
                       child: Row(
                         children: [
-                          Expanded(
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(minWidth: 110, maxWidth: 200),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
                                   _pageTitles[page],
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w500, letterSpacing: 2),
                                 ),
                                 const SizedBox(height: 5),
                                 Text(
                                   '$connection · ${oasxScheduler.activeProfile.isEmpty ? '未配置实例' : oasxScheduler.activeProfile}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(fontSize: 10, color: Colors.white38),
                                 ),
                               ],
                             ),
                           ),
-                          OutlinedButton.icon(
-                            onPressed: openLlmApiSettings,
-                            icon: const Icon(Icons.api, size: 14),
-                            label: Text(
-                              '${llmConfig['agent_model'] ?? llmConfig['model'] ?? ''}'.isNotEmpty
-                                  ? '自定义 API · ${llmConfig['agent_model'] ?? llmConfig['model']}'
-                                  : '自定义 API 接口',
-                              style: const TextStyle(fontSize: 11),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Align(
+                              alignment: Alignment.centerRight,
+                              child: SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    OutlinedButton.icon(
+                                      onPressed: openLlmApiSettings,
+                                      icon: const Icon(Icons.api, size: 14),
+                                      label: Text(
+                                        '${llmConfig['agent_model'] ?? llmConfig['model'] ?? ''}'.isNotEmpty
+                                            ? '自定义 API · ${llmConfig['agent_model'] ?? llmConfig['model']}'
+                                            : '自定义 API 接口',
+                                        style: const TextStyle(fontSize: 11),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    OutlinedButton.icon(
+                                      onPressed: (modelStarting || aiStackStarting || aiStackRestarting) ? null : startModel,
+                                      icon: Icon(
+                                        modelReady && connection == '服务已连接'
+                                            ? Icons.check_circle_outline
+                                            : Icons.power_settings_new,
+                                        size: 14,
+                                      ),
+                                      label: Text(
+                                        aiStackRestarting
+                                            ? '重启中'
+                                            : (modelStarting || aiStackStarting)
+                                                ? '拉起中'
+                                                : (modelReady && connection == '服务已连接')
+                                                    ? 'Tomoe AI 已连接'
+                                                    : '拉起 Tomoe AI',
+                                        style: const TextStyle(fontSize: 11),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    OutlinedButton.icon(
+                                      key: const ValueKey('restart_tomoe_ai_button'),
+                                      onPressed: (modelStarting || aiStackStarting || aiStackRestarting)
+                                          ? null
+                                          : () => restartTomoeAiServices(),
+                                      icon: const Icon(Icons.restart_alt_rounded, size: 14),
+                                      label: Text(
+                                        aiStackRestarting ? '重启中' : '重启服务',
+                                        style: const TextStyle(fontSize: 11),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Tooltip(
+                                      message: '一键导出报错日志（包含异常任务、Worker 与服务报错，自动脱敏）',
+                                      child: OutlinedButton.icon(
+                                        key: const ValueKey('export_error_logs_button'),
+                                        style: _hasActiveErrorSignals
+                                            ? OutlinedButton.styleFrom(
+                                                side: BorderSide(color: Colors.orangeAccent.withValues(alpha: 0.7)),
+                                                foregroundColor: Colors.orangeAccent,
+                                              )
+                                            : null,
+                                        onPressed: exportingErrorLogs ? null : exportErrorLogs,
+                                        icon: exportingErrorLogs
+                                            ? const SizedBox(
+                                                width: 13,
+                                                height: 13,
+                                                child: CircularProgressIndicator(strokeWidth: 1.8),
+                                              )
+                                            : const Icon(Icons.bug_report_outlined, size: 14),
+                                        label: Text(
+                                          exportingErrorLogs ? '导出中…' : '导出报错日志',
+                                          style: const TextStyle(fontSize: 11),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    IconButton(
+                                      tooltip: characterMotion ? '关闭人物动态' : '开启人物动态',
+                                      onPressed: () {
+                                        setState(() => characterMotion = !characterMotion);
+                                        unawaited(persist().catchError((Object e) {
+                                          if (mounted) setState(() => notice = '人物动态设置保存失败：$e');
+                                        }));
+                                      },
+                                      icon: Icon(characterMotion ? Icons.motion_photos_on_outlined : Icons.motion_photos_off_outlined, size: 18),
+                                    ),
+                                    PopupMenuButton<String>(
+                                      tooltip: '选择背景',
+                                      initialValue: background,
+                                      icon: const Icon(Icons.wallpaper_outlined, size: 18),
+                                      onSelected: (value) {
+                                        setState(() => background = value);
+                                        unawaited(persist().catchError((Object e) {
+                                          if (mounted) setState(() => notice = '背景选择保存失败：$e');
+                                        }));
+                                      },
+                                      itemBuilder: (_) => [
+                                        for (final choice in const {
+                                          'tomoe': 'Tomoe · 墨玉全息（原创）',
+                                          'blue': '蓝紫 · 参考试作',
+                                          'portrait': '银发 · 月夜（你选的原图）',
+                                          'hologram': '银发 · 科技',
+                                          'minimal': '纯色 · 深空',
+                                        }.entries)
+                                          CheckedPopupMenuItem(value: choice.key, checked: background == choice.key, child: Text(choice.value)),
+                                      ],
+                                    ),
+                                    if (page == 0)
+                                      IconButton(tooltip: '重播人物线条生成', onPressed: playMascotForm, icon: const Icon(Icons.draw_outlined, size: 18)),
+                                    IconButton(tooltip: '刷新状态', onPressed: refresh, icon: const Icon(Icons.refresh, size: 18)),
+                                    IconButton(tooltip: '停止运行', onPressed: stop, icon: const Icon(Icons.stop_circle_outlined, size: 18)),
+                                    IconButton(
+                                      tooltip: '暂停实机循环',
+                                      onPressed: ['running', 'pausing', 'unknown'].contains(loop['state']) ? pauseAgentLoop : null,
+                                      icon: const Icon(Icons.pause_circle_outline, size: 18),
+                                    ),
+                                    IconButton(
+                                      tooltip: loop['state'] == 'idle' ? '启动实机循环' : '续跑实机循环',
+                                      onPressed: ['paused', 'idle'].contains(loop['state']) ? resumeAgentLoop : null,
+                                      icon: const Icon(Icons.play_circle_outline, size: 18),
+                                    ),
+                                  ],
+                                ),
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          OutlinedButton.icon(
-                            onPressed: (modelStarting || aiStackStarting) ? null : startModel,
-                            icon: Icon(
-                              modelReady && connection == '服务已连接'
-                                  ? Icons.check_circle_outline
-                                  : Icons.power_settings_new,
-                              size: 14,
-                            ),
-                            label: Text(
-                              (modelStarting || aiStackStarting)
-                                  ? '拉起中'
-                                  : (modelReady && connection == '服务已连接')
-                                      ? 'Tomoe AI 已连接'
-                                      : '拉起 Tomoe AI',
-                              style: const TextStyle(fontSize: 11),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          IconButton(
-                            tooltip: characterMotion ? '关闭人物动态' : '开启人物动态',
-                            onPressed: () {
-                              setState(() => characterMotion = !characterMotion);
-                              unawaited(persist().catchError((Object e) {
-                                if (mounted) setState(() => notice = '人物动态设置保存失败：$e');
-                              }));
-                            },
-                            icon: Icon(characterMotion ? Icons.motion_photos_on_outlined : Icons.motion_photos_off_outlined, size: 18),
-                          ),
-                          PopupMenuButton<String>(
-                            tooltip: '选择背景',
-                            initialValue: background,
-                            icon: const Icon(Icons.wallpaper_outlined, size: 18),
-                            onSelected: (value) {
-                              setState(() => background = value);
-                              unawaited(persist().catchError((Object e) {
-                                if (mounted) setState(() => notice = '背景选择保存失败：$e');
-                              }));
-                            },
-                            itemBuilder: (_) => [
-                              for (final choice in const {
-                                'tomoe': 'Tomoe · 墨玉全息（原创）',
-                                'blue': '蓝紫 · 参考试作',
-                                'portrait': '银发 · 月夜（你选的原图）',
-                                'hologram': '银发 · 科技',
-                                'minimal': '纯色 · 深空',
-                              }.entries)
-                                CheckedPopupMenuItem(value: choice.key, checked: background == choice.key, child: Text(choice.value)),
-                            ],
-                          ),
-                          if (page == 0)
-                            IconButton(tooltip: '重播人物线条生成', onPressed: playMascotForm, icon: const Icon(Icons.draw_outlined, size: 18)),
-                          IconButton(tooltip: '刷新状态', onPressed: refresh, icon: const Icon(Icons.refresh, size: 18)),
-                          IconButton(tooltip: '停止运行', onPressed: stop, icon: const Icon(Icons.stop_circle_outlined, size: 18)),
-                          IconButton(
-                            tooltip: '暂停实机循环',
-                            onPressed: ['running', 'pausing', 'unknown'].contains(loop['state']) ? pauseAgentLoop : null,
-                            icon: const Icon(Icons.pause_circle_outline, size: 18),
-                          ),
-                          IconButton(
-                            tooltip: loop['state'] == 'idle' ? '启动实机循环' : '续跑实机循环',
-                            onPressed: ['paused', 'idle'].contains(loop['state']) ? resumeAgentLoop : null,
-                            icon: const Icon(Icons.play_circle_outline, size: 18),
                           ),
                         ],
                       ),
@@ -2005,6 +2456,7 @@ class _WorkbenchState extends State<Workbench> {
                             onRunAllNow: _runAllEnabledNow,
                             onRunTaskNow: _runSingleTaskNow,
                             onRunFlowNow: _runFlowNow,
+                            onExportErrorLogs: exportErrorLogs,
                           ),
                           LearningPanel(
                             key: learningKey,
@@ -3177,6 +3629,19 @@ class _WorkbenchState extends State<Workbench> {
           Row(
             children: [
               Expanded(child: Text('后端运行与操作记录', style: Theme.of(context).textTheme.titleLarge)),
+              FilledButton.tonalIcon(
+                key: const ValueKey('log_view_export_error_logs_button'),
+                onPressed: exportingErrorLogs ? null : exportErrorLogs,
+                icon: exportingErrorLogs
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.bug_report_outlined, size: 16),
+                label: Text(exportingErrorLogs ? '正在导出…' : '一键导出报错日志'),
+              ),
+              const SizedBox(width: 8),
               OutlinedButton.icon(
                 onPressed: () {
                   Clipboard.setData(ClipboardData(text: rawJson));
@@ -3448,12 +3913,13 @@ class _ConnectionSettingsDialogState extends State<_ConnectionSettingsDialog> {
     super.dispose();
   }
 
-  void _submit({required bool launchNow, bool openApi = false}) {
+  void _submit({required bool launchNow, bool restartNow = false, bool openApi = false}) {
     Navigator.pop(context, (
       base: field.text.trim(),
       control: controlField.text.trim(),
       aiDir: ModelLauncher.normalizePath(aiDirField.text),
       launchNow: launchNow,
+      restartNow: restartNow,
       openApi: openApi,
     ));
   }
@@ -3599,6 +4065,12 @@ class _ConnectionSettingsDialogState extends State<_ConnectionSettingsDialog> {
         OutlinedButton(
           onPressed: () => _submit(launchNow: false),
           child: const Text('保存并连接'),
+        ),
+        OutlinedButton.icon(
+          key: const ValueKey('settings_restart_tomoe_ai_button'),
+          onPressed: () => _submit(launchNow: false, restartNow: true),
+          icon: const Icon(Icons.restart_alt_rounded, size: 16),
+          label: const Text('重启服务'),
         ),
         FilledButton.icon(
           onPressed: () => _submit(launchNow: true),

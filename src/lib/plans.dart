@@ -24,6 +24,7 @@ class Plans extends StatefulWidget {
   final Future<String> Function(String profileName)? onRunAllNow;
   final Future<String> Function(String profileName, String taskId)? onRunTaskNow;
   final Future<String> Function(String profileName, FlowPresetModel flow)? onRunFlowNow;
+  final VoidCallback? onExportErrorLogs;
 
   const Plans({
     super.key,
@@ -40,6 +41,7 @@ class Plans extends StatefulWidget {
     this.onRunAllNow,
     this.onRunTaskNow,
     this.onRunFlowNow,
+    this.onExportErrorLogs,
   });
 
   @override
@@ -1746,6 +1748,34 @@ class _PlansState extends State<Plans> {
                 style: TextStyle(fontSize: 11, color: Colors.white54),
               ),
             ),
+            if (widget.onExportErrorLogs != null) ...[
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                key: const ValueKey('plans_export_error_logs_button'),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  side: BorderSide(
+                    color: snap.failedTasks.isNotEmpty
+                        ? Colors.orangeAccent.withValues(alpha: 0.65)
+                        : kTomoeLine,
+                  ),
+                ),
+                onPressed: widget.onExportErrorLogs,
+                icon: Icon(
+                  Icons.bug_report_outlined,
+                  size: 14,
+                  color: snap.failedTasks.isNotEmpty ? Colors.orangeAccent : kTomoeCyanSoft,
+                ),
+                label: Text(
+                  '导出报错日志',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: snap.failedTasks.isNotEmpty ? Colors.orangeAccent : kTomoeCyanSoft,
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
         const SizedBox(height: 8),

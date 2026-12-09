@@ -63,6 +63,13 @@ class TomoeAiLaunchReport {
 /// Never launches remote URLs and never starts game tasks automatically.
 class ModelLauncher {
   static String? configuredAiHome;
+  static Future<TomoeAiLaunchReport> Function(
+    BotApi api, {
+    String? aiDir,
+    bool restartChat,
+    Duration timeout,
+    void Function(String status)? onProgress,
+  })? restartStackOverride;
 
   static String normalizePath(String raw) {
     var v = raw.trim();
@@ -448,6 +455,172 @@ class ModelLauncher {
       chatOnline: chatReady,
       controlStarted: controlStarted,
       chatStarted: chatStarted,
+      message: '$prefix（${summaryParts.join(' · ')}，未自动运行游戏任务）',
+    );
+  }
+
+  /// PowerShell snippet that stops ONLY local Tomoe AI service processes listening on
+  /// [controlPort] (and optionally 22300) whose command line matches run_server /
+  /// start_model / chat_server. Never touches chess_pro, flywheel, emulators or tomoe-bot.
+  static String buildStopServicesPowerShell({
+    required int controlPort,
+    bool stopChat = true,
+  }) {
+    final ports = <int>[
+      controlPort,
+      if (stopChat && controlPort != 22300) 22300,
+    ];
+    final portList = ports.join(',');
+    return '''
+\$ports = @($portList)
+\$pattern = 'run_server\\.pyc?|start_model\\.pyc?|chat_server\\.pyc?'
+\$all = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue
+\$byId = @{}
+foreach (\$p in \$all) { \$byId[[int]\$p.ProcessId] = \$p }
+\$targets = New-Object 'System.Collections.Generic.HashSet[int]'
+foreach (\$port in \$ports) {
+  \$conns = Get-NetTCPConnection -LocalPort \$port -State Listen -ErrorAction SilentlyContinue
+  foreach (\$c in \$conns) {
+    \$pid0 = [int]\$c.OwningProcess
+    if (\$pid0 -le 0) { continue }
+    \$proc = \$byId[\$pid0]
+    if (\$null -ne \$proc -and "\$(\$proc.CommandLine)" -match \$pattern) {
+      [void]\$targets.Add(\$pid0)
+      \$ppid = [int]\$proc.ParentProcessId
+      \$pproc = \$byId[\$ppid]
+      if (\$null -ne \$pproc -and "\$(\$pproc.CommandLine)" -match \$pattern) {
+        [void]\$targets.Add(\$ppid)
+      }
+    }
+  }
+}
+foreach (\$p in \$all) {
+  \$cmd = "\$(\$p.CommandLine)"
+  if (\$cmd -match 'run_server\\.pyc?' -and \$cmd -match ("--port\\s+" + $controlPort + "\\b")) {
+    [void]\$targets.Add([int]\$p.ProcessId)
+  }
+  if (${stopChat ? '\$true' : '\$false'} -and \$cmd -match 'start_model\\.pyc?|chat_server\\.pyc?') {
+    [void]\$targets.Add([int]\$p.ProcessId)
+  }
+}
+\$stopped = 0
+foreach (\$tid in \$targets) {
+  try {
+    Stop-Process -Id \$tid -Force -ErrorAction Stop
+    \$stopped++
+  } catch {}
+}
+Write-Output ("STOPPED=" + \$stopped)
+''';
+  }
+
+  static Future<bool> _isPortListening(int port) async {
+    try {
+      final sock = await Socket.connect(
+        InternetAddress.loopbackIPv4,
+        port,
+        timeout: const Duration(milliseconds: 350),
+      );
+      await sock.close();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<int> stopLocalServices({
+    required int controlPort,
+    bool stopChat = true,
+    Duration waitClosed = const Duration(seconds: 6),
+  }) async {
+    if (!Platform.isWindows) return 0;
+    final script = buildStopServicesPowerShell(
+      controlPort: controlPort,
+      stopChat: stopChat,
+    );
+    var stopped = 0;
+    try {
+      final res = await Process.run(
+        'powershell.exe',
+        [
+          '-NoLogo',
+          '-NoProfile',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-WindowStyle',
+          'Hidden',
+          '-Command',
+          script,
+        ],
+      ).timeout(const Duration(seconds: 12));
+      final out = '${res.stdout ?? ''}';
+      final m = RegExp(r'STOPPED=(\d+)').firstMatch(out);
+      if (m != null) stopped = int.tryParse(m.group(1) ?? '0') ?? 0;
+    } catch (_) {}
+
+    final watch = Stopwatch()..start();
+    while (watch.elapsed < waitClosed) {
+      final ctrlUp = await _isPortListening(controlPort);
+      final chatUp = stopChat && controlPort != 22300 ? await _isPortListening(22300) : false;
+      if (!ctrlUp && !chatUp) break;
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    }
+    return stopped;
+  }
+
+  static Future<TomoeAiLaunchReport> restartStack(
+    BotApi api, {
+    String? aiDir,
+    bool restartChat = true,
+    Duration timeout = const Duration(seconds: 35),
+    void Function(String status)? onProgress,
+  }) async {
+    final override = restartStackOverride;
+    if (override != null) {
+      return override(
+        api,
+        aiDir: aiDir,
+        restartChat: restartChat,
+        timeout: timeout,
+        onProgress: onProgress,
+      );
+    }
+    final dir = resolveAiHome(aiDir);
+    final inspect = inspectAiHome(dir);
+    if (!inspect.isValid) {
+      throw FileSystemException(inspect.summary, dir);
+    }
+    final canLaunchCtrl = supportsControl(api.controlBase);
+    final canLaunchChat = restartChat && supports(api.base);
+    if (!canLaunchCtrl && !canLaunchChat) {
+      throw const FileSystemException('重启服务仅支持本机服务地址（127.0.0.1 / localhost）');
+    }
+    final port = controlPortFor(api.controlBase);
+    onProgress?.call(
+      '正在停止旧 Tomoe AI 服务（:$port${canLaunchChat && port != 22300 ? ' / :22300' : ''}）…',
+    );
+    await stopLocalServices(controlPort: port, stopChat: canLaunchChat);
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    onProgress?.call('旧服务已停止，正在重新拉起 Tomoe AI 服务…');
+    final report = await launchStack(
+      api,
+      aiDir: dir,
+      timeout: timeout,
+      onProgress: onProgress,
+    );
+    final summaryParts = <String>[
+      '控制端${report.controlOnline ? '已在线' : (canLaunchCtrl ? '尚未响应' : '为远端地址')}',
+      '对话网关${report.chatOnline ? '已在线' : (supports(api.base) ? '尚未响应' : '为远端地址')}',
+    ];
+    final prefix = (report.controlOnline && (report.chatOnline || !supports(api.base)))
+        ? 'Tomoe AI 服务已重启就绪'
+        : '已尝试重启 Tomoe AI 服务';
+    return TomoeAiLaunchReport(
+      aiDir: report.aiDir,
+      controlOnline: report.controlOnline,
+      chatOnline: report.chatOnline,
+      controlStarted: report.controlStarted,
+      chatStarted: report.chatStarted,
       message: '$prefix（${summaryParts.join(' · ')}，未自动运行游戏任务）',
     );
   }
