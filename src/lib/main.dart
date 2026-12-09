@@ -161,6 +161,7 @@ class _WorkbenchState extends State<Workbench> {
   Timer? timer;
   Timer? schedulerTimer;
   bool _schedulerTicking = false;
+  DateTime? _lastEmulatorProbeAt;
   final Set<String> _dispatchingProfiles = <String>{};
   Future<void> writes = Future.value();
   File get history => widget.stateFile ?? File('${File(Platform.resolvedExecutable).parent.path}/tomoe-bot-state.json');
@@ -180,8 +181,8 @@ class _WorkbenchState extends State<Workbench> {
       unawaited(refreshLoop());
       loopTimer = Timer.periodic(const Duration(seconds: 2), (_) => refreshLoop());
       timer = Timer.periodic(const Duration(seconds: 10), (_) => refresh());
-      schedulerTimer = Timer.periodic(const Duration(seconds: 3), (_) {
-        if (oasxScheduler.hasAnyPowerEnabled) {
+      schedulerTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (oasxScheduler.hasAnyPowerEnabled && !_schedulerTicking) {
           unawaited(_tickOasxScheduler());
         }
       });
@@ -276,7 +277,7 @@ class _WorkbenchState extends State<Workbench> {
       text.startsWith('正在检查对话服务') ||
       text.startsWith('正在启动对话服务');
 
-  Future<void> refresh() async {
+  Future<void> refresh({bool forceEmulators = false}) async {
     if (refreshing) return;
     refreshing = true;
     try {
@@ -307,6 +308,14 @@ class _WorkbenchState extends State<Workbench> {
         if (remote['ok'] == true || remote['depths'] is Map) prog = remote;
       } catch (_) {}
       final activeProfForRefresh = _activeProfileName;
+      final nowProbe = DateTime.now();
+      final shouldProbeEmulators = forceEmulators ||
+          _lastEmulatorProbeAt == null ||
+          emulatorSummary.isEmpty ||
+          nowProbe.difference(_lastEmulatorProbeAt!) >= const Duration(seconds: 60);
+      if (shouldProbeEmulators) {
+        _lastEmulatorProbeAt = nowProbe;
+      }
       final responses = await Future.wait([
         api.health(),
         api.request('/game/tasks'),
@@ -320,7 +329,9 @@ class _WorkbenchState extends State<Workbench> {
         api.ocrHealth(),
         api.updateStatus(),
         api.llmConfig(),
-        api.emulators(),
+        shouldProbeEmulators
+            ? api.emulators()
+            : Future<Map<String, dynamic>>.value(emulatorSummary),
         api.allGoals(),
         activeProfForRefresh.isEmpty
             ? Future<Map<String, dynamic>>.value(const <String, dynamic>{})

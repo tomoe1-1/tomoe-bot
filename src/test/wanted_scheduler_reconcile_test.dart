@@ -199,4 +199,109 @@ void main() {
     expect(cfg.scheduleHint, contains('02:00:00'));
     expect(ctrl.lastDispatchNotice['tomoe2'], contains('已完成'));
   });
+
+  test('Exploration scrolls_threshold yields to RealmRaid without showing completed', () {
+    final ctrl = OasxSchedulerController();
+    final now = DateTime(2026, 12, 9, 12, 47, 0);
+    ctrl.profiles['tomoe2'] = ScriptProfileSchedule.seed('tomoe2', now: now);
+    final expCfg = ctrl.profiles['tomoe2']!.configFor('Exploration', now: now);
+    expCfg.enabled = true;
+    expCfg.successInterval = '00 00:05:00';
+    expCfg.failureInterval = '00 00:15:00';
+    final rrCfg = ctrl.profiles['tomoe2']!.configFor('RealmRaid', now: now);
+    rrCfg.enabled = true;
+    rrCfg.nextRun = now.add(const Duration(hours: 1, minutes: 10));
+
+    // 1. Exploration hits 25/30 -> NOT completed, deferred 30m, RealmRaid pulled to now.
+    ctrl.recordDispatchedRun('tomoe2', 'Exploration', 'exp_yield_1', now: now);
+    ctrl.reconcileWithRuns([
+      {
+        'id': 'exp_yield_1',
+        'task': 'Exploration',
+        'config': 'tomoe2',
+        'status': 'done',
+        'finished': now.millisecondsSinceEpoch / 1000.0,
+        'stats': {
+          'reason': 'exploration_scrolls_threshold',
+          'task_completed': false,
+          'exp_scrolls_current': 25,
+          'exp_scrolls_total': 30,
+          'trigger_task': 'RealmRaid',
+          'next_run_source': 'exploration_scrolls_yield',
+          'next_run_seconds': 1800,
+          'recommended_next_run': now.add(const Duration(minutes: 30)).toIso8601String(),
+        },
+      },
+    ], now: now.add(const Duration(seconds: 2)));
+    expect(expCfg.nextRun, now.add(const Duration(minutes: 30)));
+    expect(expCfg.scheduleHint, contains('25/30'));
+    expect(rrCfg.nextRun, now);
+    expect(rrCfg.scheduleHint, contains('优先清票'));
+    expect(ctrl.lastDispatchNotice['tomoe2'], contains('暂停让路'));
+    expect(ctrl.lastDispatchNotice['tomoe2'], isNot(contains('已完成')));
+    expect(isUnconfirmedOrFailureReason('exploration_scrolls_threshold'), isTrue);
+    expect(terminalReasonLabel('exploration_scrolls_threshold'), contains('突破券'));
+
+    // 2. After RealmRaid finishes and advances 2h, an older Exploration yield receipt must NOT re-trigger RealmRaid.
+    final rrDoneAt = now.add(const Duration(minutes: 3));
+    rrCfg.nextRun = rrDoneAt.add(const Duration(hours: 2));
+    ctrl.syncFromRunReceipts([
+      {
+        'id': 'rr_done_1',
+        'task': 'RealmRaid',
+        'config': 'tomoe2',
+        'status': 'done',
+        'finished': rrDoneAt.millisecondsSinceEpoch / 1000.0,
+        'stats': {'reason': 'battle_settled', 'task_completed': true},
+      },
+      {
+        'id': 'exp_yield_1',
+        'task': 'Exploration',
+        'config': 'tomoe2',
+        'status': 'done',
+        'finished': now.millisecondsSinceEpoch / 1000.0,
+        'stats': {'reason': 'exploration_scrolls_threshold', 'task_completed': false},
+      },
+      {
+        'id': 'exp_yield_older',
+        'task': 'Exploration',
+        'config': 'tomoe2',
+        'status': 'done',
+        'finished': now.subtract(const Duration(minutes: 5)).millisecondsSinceEpoch / 1000.0,
+        'stats': {'reason': 'exploration_scrolls_threshold', 'task_completed': false},
+      },
+    ], now: rrDoneAt.add(const Duration(seconds: 5)));
+    expect(rrCfg.nextRun, rrDoneAt.add(const Duration(hours: 2)));
+
+    // 3. Generic task_completed=false on non-benign reason shows 未完成, while DraftDuel not_open still completes cleanly.
+    final t3 = now.add(const Duration(minutes: 35));
+    ctrl.recordDispatchedRun('tomoe2', 'Exploration', 'exp_exhaust', now: t3);
+    ctrl.reconcileWithRuns([
+      {
+        'id': 'exp_exhaust',
+        'task': 'Exploration',
+        'config': 'tomoe2',
+        'status': 'done',
+        'finished': t3.millisecondsSinceEpoch / 1000.0,
+        'stats': {'reason': 'exploration_budget_exhausted', 'task_completed': false},
+      },
+    ], now: t3.add(const Duration(seconds: 2)));
+    expect(ctrl.lastDispatchNotice['tomoe2'], contains('未完成'));
+    expect(expCfg.nextRun, t3.add(const Duration(minutes: 15)));
+
+    final ddCfg = ctrl.profiles['tomoe2']!.configFor('DraftDuel', now: t3);
+    ddCfg.successInterval = '00 02:00:00';
+    ctrl.recordDispatchedRun('tomoe2', 'DraftDuel', 'dd_not_open', now: t3);
+    ctrl.reconcileWithRuns([
+      {
+        'id': 'dd_not_open',
+        'task': 'DraftDuel',
+        'config': 'tomoe2',
+        'status': 'done',
+        'finished': t3.millisecondsSinceEpoch / 1000.0,
+        'stats': {'reason': 'not_open', 'task_completed': false},
+      },
+    ], now: t3.add(const Duration(seconds: 2)));
+    expect(ctrl.lastDispatchNotice['tomoe2'], contains('已完成'));
+  });
 }

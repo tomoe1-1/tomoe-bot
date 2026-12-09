@@ -833,6 +833,70 @@ class OasxSchedulerController extends ChangeNotifier {
     return '';
   }
 
+  /// Applies OAS-aligned Exploration -> RealmRaid yield when realm raid scrolls hit `scrolls_threshold`:
+  /// defers Exploration by `scrolls_cd` (default 30m) and pulls enabled `RealmRaid` forward to run now.
+  bool _applyExplorationScrollsYieldReceipt(
+    Map<String, dynamic> r,
+    String tid, {
+    DateTime? now,
+    Map<String, String>? latestExplorationRunByProfile,
+    Map<String, DateTime>? latestFinishedByProfileTask,
+  }) {
+    if (tid != 'Exploration') return false;
+    final st = '${r['status'] ?? ''}'.trim();
+    if (st != 'finished' && st != 'done') return false;
+    final runId = '${r['id'] ?? ''}'.trim();
+    if (runId.isEmpty) return false;
+    final stats = r['stats'] is Map ? Map<String, dynamic>.from(r['stats'] as Map) : const <String, dynamic>{};
+    final rawReason = '${stats['reason'] ?? r['reason'] ?? ''}'.trim().toLowerCase();
+    final source = '${stats['next_run_source'] ?? ''}'.trim();
+    if (rawReason != 'exploration_scrolls_threshold' && source != 'exploration_scrolls_yield') {
+      return false;
+    }
+    final profName = '${r['config'] ?? 'tomoe1'}'.trim();
+    final p = profiles[profName] ?? (profName == 'tomoe1' ? currentProfileOrNull : null);
+    if (p == null) return false;
+    final latestExpId = latestExplorationRunByProfile?[p.name];
+    if (latestExpId != null && latestExpId.isNotEmpty && latestExpId != runId) {
+      return false;
+    }
+    final applyKey = '${p.name}:$tid:$runId';
+    final cfg = p.configFor(tid, now: now);
+    if (cfg.lastSyncedRunId == runId || appliedDynamicRunIds.contains(applyKey)) return false;
+
+    final refNow = now ?? DateTime.now();
+    final refTime = tryParseRunTimestamp(r['finished']) ?? refNow;
+    final sec = (stats['next_run_seconds'] as num?)?.toInt();
+    final target = tryParseOasxDateTime('${stats['recommended_next_run'] ?? ''}') ??
+        refTime.add(Duration(seconds: (sec != null && sec > 0) ? sec : 1800));
+    final triggerTask = '${stats['trigger_task'] ?? ''}'.trim().isNotEmpty
+        ? '${stats['trigger_task']}'.trim()
+        : 'RealmRaid';
+    final cu = (stats['exp_scrolls_current'] as num?)?.toInt();
+    final tot = (stats['exp_scrolls_total'] as num?)?.toInt();
+    final ratioText = (cu != null && tot != null && tot > 0) ? ' $cu/$tot' : '';
+
+    cfg.nextRun = target;
+    cfg.lastSyncedRunId = runId;
+    appliedDynamicRunIds.add(applyKey);
+
+    final rrCfg = p.configFor(triggerTask, now: refTime);
+    final yieldStillActive = target.isAfter(refNow);
+    final latestTriggerFinished = latestFinishedByProfileTask?['${p.name}:$triggerTask'];
+    final alreadyTriggeredAfterYield =
+        latestTriggerFinished != null && !latestTriggerFinished.isBefore(refTime);
+    if (rrCfg.enabled) {
+      cfg.scheduleHint = '突破券$ratioText达上限让路 · 已提前${chineseTaskName(triggerTask)}';
+      if (yieldStillActive && !alreadyTriggeredAfterYield && rrCfg.nextRun.isAfter(refTime)) {
+        rrCfg.nextRun = refTime;
+        rrCfg.scheduleHint = '探索突破券$ratioText满 · 优先清票';
+      }
+    } else {
+      cfg.scheduleHint = '突破券$ratioText达上限暂停（${chineseTaskName(triggerTask)}未启用）';
+    }
+    return true;
+  }
+
   /// Applies server-side idle backoff (e.g. Delegation nothing_to_do, RealmRaid no ticket,
   /// RyouToppa no attackable target) so empty runs are not repeated on short fixed intervals.
   bool _applyIdleBackoffReceipt(Map<String, dynamic> r, String tid, {DateTime? now}) {
@@ -869,9 +933,48 @@ class OasxSchedulerController extends ChangeNotifier {
   /// from finished run receipts reported by the control server.
   bool syncFromRunReceipts(Iterable<Map<String, dynamic>> runs, {DateTime? now}) {
     var changed = false;
+    final latestExpTsByProfile = <String, DateTime>{};
+    final latestExpRunByProfile = <String, String>{};
+    final latestFinishedByProfileTask = <String, DateTime>{};
+    for (final r in runs) {
+      final st = '${r['status'] ?? ''}'.trim();
+      if (st != 'finished' && st != 'done') continue;
+      final tid = '${r['task'] ?? ''}'.trim();
+      final runId = '${r['id'] ?? ''}'.trim();
+      if (tid.isEmpty || runId.isEmpty) continue;
+      final profName = '${r['config'] ?? 'tomoe1'}'.trim();
+      final p = profiles[profName] ?? (profName == 'tomoe1' ? currentProfileOrNull : null);
+      if (p == null) continue;
+      final fin = tryParseRunTimestamp(r['finished']) ?? tryParseRunTimestamp(r['started']);
+      if (fin != null) {
+        final key = '${p.name}:$tid';
+        final prev = latestFinishedByProfileTask[key];
+        if (prev == null || fin.isAfter(prev)) {
+          latestFinishedByProfileTask[key] = fin;
+        }
+        if (tid == 'Exploration') {
+          final prevExp = latestExpTsByProfile[p.name];
+          if (prevExp == null || fin.isAfter(prevExp)) {
+            latestExpTsByProfile[p.name] = fin;
+            latestExpRunByProfile[p.name] = runId;
+          }
+        }
+      } else if (tid == 'Exploration' && !latestExpRunByProfile.containsKey(p.name)) {
+        latestExpRunByProfile[p.name] = runId;
+      }
+    }
     for (final r in runs) {
       final tid = '${r['task'] ?? ''}'.trim();
       if (tid != 'KekkaiActivation' && tid != 'KekkaiUtilize') {
+        if (_applyExplorationScrollsYieldReceipt(
+          r,
+          tid,
+          now: now,
+          latestExplorationRunByProfile: latestExpRunByProfile,
+          latestFinishedByProfileTask: latestFinishedByProfileTask,
+        )) {
+          changed = true;
+        }
         if (_applyIdleBackoffReceipt(r, tid, now: now)) changed = true;
         continue;
       }
@@ -1433,13 +1536,38 @@ class OasxSchedulerController extends ChangeNotifier {
       if (st == 'done' || st == 'finished') {
         final stats = r['stats'] is Map ? Map<String, dynamic>.from(r['stats'] as Map) : const <String, dynamic>{};
         final rawReason = '${stats['reason'] ?? r['reason'] ?? ''}'.trim();
+        final lowReason = rawReason.toLowerCase();
+        const benignNoCompletionReasons = {
+          'wanted_unrevealed_mystery',
+          'already_done',
+          'already_bought',
+          'not_open',
+          'nothing_to_do',
+          'nothing_to_claim',
+          'kirin_already_defeated',
+          'no_target',
+          'no_actionable_target_left',
+          'no_attackable_targets',
+          'ryou_no_attackable_targets',
+          'ryou_tickets_exhausted',
+          'ticket_insufficient',
+          'ticket_exhausted',
+          'realm_raid_zero_tickets',
+          'account_blocked',
+          'target_checked_returned',
+          'courtyard_drained',
+          'hero_test_tickets_exhausted',
+          'hero_test_level_max',
+          'secret_already_cleared',
+        };
         final explicitIncomplete = stats['task_completed'] == false &&
-            const ['WantedQuests', 'DailyTrifles', 'WeeklyPurchase'].contains(tracked.taskId) &&
-            rawReason != 'wanted_unrevealed_mystery';
+            !benignNoCompletionReasons.contains(lowReason);
         final hasFreshDynamic = cfg.lastSyncedRunId == tracked.runId && cfg.nextRun.isAfter(ref);
         final missingKekkaiDuration = tracked.taskId == 'KekkaiActivation' &&
             rawReason == 'already_activated' &&
             !hasFreshDynamic;
+        final isScrollsYield = tracked.taskId == 'Exploration' &&
+            lowReason == 'exploration_scrolls_threshold';
         final incomplete = isUnconfirmedOrFailureReason(rawReason) ||
             explicitIncomplete ||
             missingKekkaiDuration;
@@ -1457,9 +1585,19 @@ class OasxSchedulerController extends ChangeNotifier {
             final endedAt = tryParseRunTimestamp(r['finished']) ?? tryParseRunTimestamp(r['started']) ?? ref;
             cfg.nextRun = endedAt.add(parseOasxTimeDelta(cfg.failureInterval, fallback: const Duration(minutes: 30)));
           }
-          final cnReason = missingKekkaiDuration ? '未读到结界卡剩余时长' : terminalReasonLabel(rawReason);
-          lastDispatchNotice[prof] =
-              '${chineseTaskName(tracked.taskId)} 未完成${cnReason.isNotEmpty ? '（$cnReason）' : ''}，下次重试 ${formatOasxShortNextTime(cfg.nextRun, now: ref)}';
+          if (isScrollsYield) {
+            final triggerTask = '${stats['trigger_task'] ?? ''}'.trim().isNotEmpty
+                ? '${stats['trigger_task']}'.trim()
+                : 'RealmRaid';
+            final triggerEnabled = p.configFor(triggerTask, now: ref).enabled;
+            lastDispatchNotice[prof] = triggerEnabled
+                ? '${chineseTaskName(tracked.taskId)} 暂停让路（突破券已满，已优先排入${chineseTaskName(triggerTask)}），下次 ${formatOasxShortNextTime(cfg.nextRun, now: ref)}'
+                : '${chineseTaskName(tracked.taskId)} 未完成（突破券已达上限，${chineseTaskName(triggerTask)}未启用），下次重试 ${formatOasxShortNextTime(cfg.nextRun, now: ref)}';
+          } else {
+            final cnReason = missingKekkaiDuration ? '未读到结界卡剩余时长' : terminalReasonLabel(rawReason);
+            lastDispatchNotice[prof] =
+                '${chineseTaskName(tracked.taskId)} 未完成${cnReason.isNotEmpty ? '（$cnReason）' : ''}，下次重试 ${formatOasxShortNextTime(cfg.nextRun, now: ref)}';
+          }
         } else {
           if (!hasFreshDynamic) {
             cfg.nextRun = cfg.computeNextWaitTime(from: ref);
