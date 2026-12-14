@@ -109,7 +109,7 @@ class _BotUpdateDialogState extends State<BotUpdateDialog> {
       builder: (context, snapshot) {
         final checking = snapshot.connectionState == ConnectionState.waiting;
         final info = snapshot.data;
-        final canSelfUpdate = info != null && info.hasUpdate && !_applying;
+        final canSelfUpdate = info != null && !_applying;
         return AlertDialog(
           title: const Text('Bot 客户端更新'),
           scrollable: true,
@@ -142,7 +142,7 @@ class _BotUpdateDialogState extends State<BotUpdateDialog> {
                   Text(
                     info.hasUpdate
                         ? '发现新版 Bot，可直接在软件内一键下载、校验 SHA-256、自动备份旧版并重启切换（完整保留你的对话记录与调度配置）。'
-                        : '当前版本无需更新。',
+                        : '当前已是最新版本，无需更新。后续发布新版时，此处会直接显示「一键下载并更新」；如需修复程序文件，也可在软件内一键重装当前版。',
                     style: const TextStyle(fontSize: 13),
                   ),
                 ] else
@@ -181,36 +181,61 @@ class _BotUpdateDialogState extends State<BotUpdateDialog> {
             ),
           ),
           actions: [
-            TextButton(
-              onPressed: _applying ? null : () => Navigator.pop(context),
-              child: const Text('关闭'),
-            ),
-            TextButton(
-              onPressed: (checking || _applying)
-                  ? null
-                  : () => setState(() {
-                        _applyError = null;
-                        _progress = null;
-                        _check = _runCheck();
-                      }),
-              child: const Text('重新检查'),
-            ),
-            if (info != null && info.hasUpdate)
+            if (info != null && !info.hasUpdate) ...[
               TextButton(
                 onPressed: _applying ? null : _openReleasePage,
                 child: const Text('打开发布页'),
-              )
-            else
-              FilledButton(
-                onPressed: _applying ? null : _openReleasePage,
-                child: const Text('打开发布页'),
               ),
-            if (info != null && info.hasUpdate)
-              FilledButton.icon(
+              TextButton(
+                onPressed: (checking || _applying)
+                    ? null
+                    : () => setState(() {
+                          _applyError = null;
+                          _progress = null;
+                          _check = _runCheck();
+                        }),
+                child: const Text('重新检查'),
+              ),
+              OutlinedButton.icon(
                 onPressed: canSelfUpdate ? () => _startInAppUpdate(info) : null,
                 icon: const Icon(Icons.system_update_alt, size: 16),
-                label: Text(_applying ? '更新中…' : '一键下载并更新'),
+                label: Text(_applying ? '更新中…' : '一键重装当前版'),
               ),
+              FilledButton(
+                onPressed: _applying ? null : () => Navigator.pop(context),
+                child: const Text('关闭'),
+              ),
+            ] else ...[
+              TextButton(
+                onPressed: _applying ? null : () => Navigator.pop(context),
+                child: const Text('关闭'),
+              ),
+              TextButton(
+                onPressed: (checking || _applying)
+                    ? null
+                    : () => setState(() {
+                          _applyError = null;
+                          _progress = null;
+                          _check = _runCheck();
+                        }),
+                child: const Text('重新检查'),
+              ),
+              if (info != null && info.hasUpdate) ...[
+                TextButton(
+                  onPressed: _applying ? null : _openReleasePage,
+                  child: const Text('打开发布页'),
+                ),
+                FilledButton.icon(
+                  onPressed: canSelfUpdate ? () => _startInAppUpdate(info) : null,
+                  icon: const Icon(Icons.system_update_alt, size: 16),
+                  label: Text(_applying ? '更新中…' : '一键下载并更新'),
+                ),
+              ] else
+                FilledButton(
+                  onPressed: _applying ? null : _openReleasePage,
+                  child: const Text('打开发布页'),
+                ),
+            ],
           ],
         );
       },

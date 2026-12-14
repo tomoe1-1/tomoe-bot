@@ -370,16 +370,28 @@ try {
     }
 
     Write-Log "Copying verified binaries & data into $targetFull"
-    Copy-Item -Force (Join-Path $sourceFull "tomoe-bot.exe") $targetFull
+    function Copy-WithRetry([string]$src, [string]$dst) {
+        for ($attempt = 1; $attempt -le 10; $attempt++) {
+            try {
+                Copy-Item -Force -LiteralPath $src -Destination $dst
+                return
+            } catch {
+                if ($attempt -eq 10) { throw }
+                Write-Log "Copy retry $attempt/10 for $src : $_"
+                Start-Sleep -Milliseconds 500
+            }
+        }
+    }
+    Copy-WithRetry (Join-Path $sourceFull "tomoe-bot.exe") $targetFull
     Get-ChildItem -Path $sourceFull -Filter "*.dll" -File | ForEach-Object {
-        Copy-Item -Force $_.FullName $targetFull
+        Copy-WithRetry $_.FullName $targetFull
     }
     $targetData = Join-Path $targetFull "data"
-    if (Test-Path $targetData) { Remove-Item -Recurse -Force $targetData }
-    Copy-Item -Recurse -Force (Join-Path $sourceFull "data") $targetData
+    if (Test-Path -LiteralPath $targetData) { Remove-Item -LiteralPath $targetData -Recurse -Force }
+    Copy-Item -Recurse -Force -LiteralPath (Join-Path $sourceFull "data") -Destination $targetData
     foreach ($extra in @("start_model.py", "启动-tomoe-bot.bat", "deploy.ps1", "manifest.json", "README.md", "DEPLOY.md", "LICENSE")) {
         $ep = Join-Path $sourceFull $extra
-        if (Test-Path $ep) { Copy-Item -Force $ep $targetFull }
+        if (Test-Path -LiteralPath $ep) { Copy-WithRetry $ep $targetFull }
     }
 
     Write-Log "Self-update succeeded; relaunching $targetFull\tomoe-bot.exe"
@@ -400,7 +412,22 @@ Future<void> _defaultExtractZip(File zipFile, Directory extractDir) async {
   if (await extractDir.exists()) {
     await extractDir.delete(recursive: true);
   }
-  await extractDir.create(recursive: true);
+  final helperScript = File(p.join(zipFile.parent.path, 'extract_bot_update.ps1'));
+  const scriptBody = r'''param(
+    [Parameter(Mandatory=$true)][string]$ZipPath,
+    [Parameter(Mandatory=$true)][string]$DestDir
+)
+$ErrorActionPreference = "Stop"
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+if (Test-Path -LiteralPath $DestDir) {
+    Remove-Item -LiteralPath $DestDir -Recurse -Force
+}
+[System.IO.Compression.ZipFile]::ExtractToDirectory($ZipPath, $DestDir)
+''';
+  await helperScript.writeAsBytes(
+    <int>[0xEF, 0xBB, 0xBF, ...utf8.encode(scriptBody)],
+    flush: true,
+  );
   final res = await Process.run(
     'powershell.exe',
     [
@@ -408,17 +435,19 @@ Future<void> _defaultExtractZip(File zipFile, Directory extractDir) async {
       '-NoProfile',
       '-ExecutionPolicy',
       'Bypass',
-      '-Command',
-      'Expand-Archive -LiteralPath \$args[0] -DestinationPath \$args[1] -Force',
+      '-File',
+      helperScript.path,
+      '-ZipPath',
       zipFile.path,
+      '-DestDir',
       extractDir.path,
     ],
   );
   if (res.exitCode != 0) {
     throw ProcessException(
       'powershell.exe',
-      ['Expand-Archive', zipFile.path],
-      '解压更新包失败：${res.stderr}'.trim(),
+      ['-File', helperScript.path, zipFile.path],
+      '解压更新包失败：${res.stderr} ${res.stdout}'.trim(),
       res.exitCode,
     );
   }

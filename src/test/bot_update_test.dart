@@ -260,6 +260,131 @@ void main() {
     expect(find.textContaining('0.7.5+33'), findsWidgets);
   });
 
+  testWidgets('BotUpdateDialog shows in-app reinstall option when already up to date', (
+    tester,
+  ) async {
+    final info = BotUpdateInfo(
+      installed: Version.parse('0.7.6+34'),
+      latest: Version.parse('0.7.6+34'),
+      versionString: '0.7.6+34',
+      archiveSizeBytes: 53 * 1024 * 1024,
+      downloadUrls: const ['https://example.com/bot.zip'],
+    );
+    var appliedVersion = '';
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: BotUpdateDialog(
+            checkUpdateFn: () async => info,
+            applyUpdateFn: (target, onProgress) async {
+              appliedVersion = target.displayVersion;
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('一键重装当前版'), findsOneWidget);
+    await tester.tap(find.text('一键重装当前版'));
+    await tester.pumpAndSettle();
+    expect(appliedVersion, '0.7.6+34');
+  });
+
+  test(
+    'downloadAndStageBotUpdate real Windows zip extraction handles + and Unicode paths',
+    () async {
+      if (!Platform.isWindows) return;
+      final tmp = await Directory.systemTemp.createTemp('tomoe_bot_中文路径_');
+      addTearDown(() async {
+        if (await tmp.exists()) await tmp.delete(recursive: true);
+      });
+
+      final srcPkg = Directory(p.join(tmp.path, 'src_pkg', 'tomoe-bot-0.7.6+34-win64'));
+      await Directory(p.join(srcPkg.path, 'data')).create(recursive: true);
+      final exeBytes = utf8.encode('REAL_ZIP_EXE_076');
+      final appSoBytes = utf8.encode('REAL_ZIP_APP_SO_076');
+      await File(p.join(srcPkg.path, 'tomoe-bot.exe')).writeAsBytes(exeBytes);
+      await File(p.join(srcPkg.path, 'data', 'app.so')).writeAsBytes(appSoBytes);
+
+      final realZip = File(p.join(tmp.path, 'fixture-0.7.6+34.zip'));
+      final zipScript = File(p.join(tmp.path, 'make_zip.ps1'));
+      await zipScript.writeAsBytes(
+        <int>[
+          0xEF,
+          0xBB,
+          0xBF,
+          ...utf8.encode(
+            r'''param([string]$Src, [string]$OutZip)
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::CreateFromDirectory($Src, $OutZip)
+''',
+          ),
+        ],
+        flush: true,
+      );
+      final mkRes = await Process.run('powershell.exe', [
+        '-NoLogo',
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        zipScript.path,
+        '-Src',
+        p.join(tmp.path, 'src_pkg'),
+        '-OutZip',
+        realZip.path,
+      ]);
+      expect(mkRes.exitCode, 0, reason: '${mkRes.stderr}');
+      final zipBytes = await realZip.readAsBytes();
+
+      final installDir = Directory(p.join(tmp.path, '安装目录 test'));
+      await installDir.create(recursive: true);
+
+      final info = BotUpdateInfo(
+        installed: Version.parse('0.7.5+33'),
+        latest: Version.parse('0.7.6+34'),
+        versionString: '0.7.6+34',
+        tag: 'v0.7.6',
+        archiveFilename: 'tomoe-bot-0.7.6+34-win64.zip',
+        archiveSha256: sha256.convert(zipBytes).toString(),
+        archiveSizeBytes: zipBytes.length,
+        downloadUrls: const ['https://example.com/tomoe-bot-0.7.6%2B34-win64.zip'],
+        files: [
+          BotManifestFile(
+            relativePath: 'tomoe-bot.exe',
+            bytes: exeBytes.length,
+            sha256: sha256.convert(exeBytes).toString(),
+          ),
+          BotManifestFile(
+            relativePath: 'data/app.so',
+            bytes: appSoBytes.length,
+            sha256: sha256.convert(appSoBytes).toString(),
+          ),
+        ],
+      );
+
+      final client = MockClient.streaming(
+        (_, __) async => http.StreamedResponse(
+          Stream.value(zipBytes),
+          200,
+          contentLength: zipBytes.length,
+        ),
+      );
+      addTearDown(client.close);
+
+      // Uses REAL _defaultExtractZip (no mock!) to verify PowerShell 5.1 extraction!
+      final plan = await downloadAndStageBotUpdate(
+        info,
+        installDir: installDir,
+        client: client,
+      );
+      expect(plan.verifiedFileCount, 2);
+      expect(await File(p.join(plan.sourceDir.path, 'tomoe-bot.exe')).exists(), isTrue);
+      expect(await plan.scriptFile.exists(), isTrue);
+    },
+  );
+
   testWidgets('Bot update entry fits in the minimum-height sidebar', (
     tester,
   ) async {
