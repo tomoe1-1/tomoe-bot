@@ -577,7 +577,7 @@ void main() {
 
     // 4b. Idle backoff receipts (Delegation nothing_to_do) push nextRun out 8h for any task;
     //     receipts without a backoff_* source keep the normal fixed interval behaviour.
-    final backoffTarget = DateTime(2026, 12, 3, 9, 0, 0);
+    final backoffTarget = DateTime.parse('2026-12-03T09:00:00+08:00').toLocal();
     final idleSync = ctrl.syncFromRunReceipts([
       {
         'id': 'run_dg_idle',
