@@ -1,70 +1,49 @@
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
-import 'package:package_info_plus/package_info_plus.dart';
-import 'package:pub_semver/pub_semver.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-const _botReleases = 'https://github.com/tomoe1-1/tomoe-bot/releases/latest';
-final _botManifest = Uri.parse('$_botReleases/download/manifest.json');
+import 'bot_updater.dart';
 
-class BotUpdateInfo {
-  const BotUpdateInfo({required this.installed, required this.latest});
-
-  final Version installed;
-  final Version latest;
-
-  bool get hasUpdate => latest > installed;
-}
-
-Future<BotUpdateInfo> checkBotUpdate({http.Client? client}) async {
-  final package = await PackageInfo.fromPlatform();
-  final installed = Version.parse(
-    [
-      package.version,
-      if (package.buildNumber.isNotEmpty) package.buildNumber,
-    ].join('+'),
-  );
-
-  final httpClient = client ?? http.Client();
-  try {
-    final response = await httpClient
-        .get(_botManifest)
-        .timeout(const Duration(seconds: 15));
-    if (response.statusCode != HttpStatus.ok) {
-      throw HttpException('GitHub 返回 HTTP ${response.statusCode}');
-    }
-    final manifest = jsonDecode(utf8.decode(response.bodyBytes));
-    if (manifest is! Map<String, dynamic> || manifest['version'] is! String) {
-      throw const FormatException('Bot 发行清单缺少版本号');
-    }
-    final version = (manifest['version'] as String).trim();
-    final latest = Version.parse(
-      version.startsWith('v') ? version.substring(1) : version,
-    );
-    return BotUpdateInfo(installed: installed, latest: latest);
-  } finally {
-    if (client == null) httpClient.close();
-  }
-}
+export 'bot_updater.dart'
+    show
+        BotManifestFile,
+        BotUpdateApplyPlan,
+        BotUpdateInfo,
+        BotUpdateProgress,
+        buildBotDownloadUrls,
+        checkBotUpdate,
+        downloadAndStageBotUpdate,
+        launchBotUpdateSwapAndExit;
 
 class BotUpdateDialog extends StatefulWidget {
-  const BotUpdateDialog({super.key});
+  const BotUpdateDialog({
+    super.key,
+    this.checkUpdateFn,
+    this.applyUpdateFn,
+  });
+
+  final Future<BotUpdateInfo> Function()? checkUpdateFn;
+  final Future<void> Function(
+    BotUpdateInfo info,
+    void Function(BotUpdateProgress progress) onProgress,
+  )? applyUpdateFn;
 
   @override
   State<BotUpdateDialog> createState() => _BotUpdateDialogState();
 }
 
 class _BotUpdateDialogState extends State<BotUpdateDialog> {
-  late Future<BotUpdateInfo> _check = checkBotUpdate();
+  late Future<BotUpdateInfo> _check = _runCheck();
   bool _releasePageUnavailable = false;
+  bool _applying = false;
+  BotUpdateProgress? _progress;
+  String? _applyError;
+
+  Future<BotUpdateInfo> _runCheck() => (widget.checkUpdateFn ?? checkBotUpdate)();
 
   Future<void> _openReleasePage() async {
     try {
       if (await launchUrl(
-        Uri.parse(_botReleases),
+        Uri.parse(kBotReleasesUrl),
         mode: LaunchMode.externalApplication,
       )) {
         return;
@@ -75,6 +54,54 @@ class _BotUpdateDialogState extends State<BotUpdateDialog> {
     if (mounted) setState(() => _releasePageUnavailable = true);
   }
 
+  Future<void> _startInAppUpdate(BotUpdateInfo info) async {
+    if (_applying) return;
+    setState(() {
+      _applying = true;
+      _applyError = null;
+      _progress = const BotUpdateProgress(
+        stage: 'downloading',
+        message: '正在准备下载新版 Tomoe Bot…',
+      );
+    });
+    void onProgress(BotUpdateProgress p) {
+      if (mounted) setState(() => _progress = p);
+    }
+
+    try {
+      if (widget.applyUpdateFn != null) {
+        await widget.applyUpdateFn!(info, onProgress);
+      } else {
+        final plan = await downloadAndStageBotUpdate(info, onProgress: onProgress);
+        onProgress(
+          BotUpdateProgress(
+            stage: 'restarting',
+            percent: 100,
+            message: '校验通过（${plan.verifiedFileCount} 个文件），正在自动重启切换至 v${plan.version}…',
+          ),
+        );
+        await launchBotUpdateSwapAndExit(plan);
+      }
+      if (mounted) {
+        setState(() {
+          _applying = false;
+          _progress = BotUpdateProgress(
+            stage: 'done',
+            percent: 100,
+            message: '更新已就绪，正在切换至 v${info.displayVersion}…',
+          );
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _applying = false;
+          _applyError = '$e';
+        });
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<BotUpdateInfo>(
@@ -82,16 +109,17 @@ class _BotUpdateDialogState extends State<BotUpdateDialog> {
       builder: (context, snapshot) {
         final checking = snapshot.connectionState == ConnectionState.waiting;
         final info = snapshot.data;
+        final canSelfUpdate = info != null && info.hasUpdate && !_applying;
         return AlertDialog(
           title: const Text('Bot 客户端更新'),
           scrollable: true,
           content: SizedBox(
-            width: 380,
+            width: 420,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Text('独立发行渠道：tomoe1-1/tomoe-bot'),
+                const Text('发行渠道：tomoe1-1/tomoe-bot（支持 GitHub / Cloudflare 中转双源下载）'),
                 const SizedBox(height: 12),
                 if (checking)
                   const Row(
@@ -106,34 +134,83 @@ class _BotUpdateDialogState extends State<BotUpdateDialog> {
                   )
                 else if (info != null) ...[
                   Text('当前版本：${info.installed}'),
-                  Text('最新版本：${info.latest}'),
+                  Text(
+                    '最新版本：${info.latest}'
+                    '${info.archiveSizeMb > 0 ? '（约 ${info.archiveSizeMb.toStringAsFixed(1)} MB）' : ''}',
+                  ),
                   const SizedBox(height: 8),
-                  Text(info.hasUpdate ? '发现新版 Bot，可从发布页下载。' : '当前版本无需更新。'),
+                  Text(
+                    info.hasUpdate
+                        ? '发现新版 Bot，可直接在软件内一键下载、校验 SHA-256、自动备份旧版并重启切换（完整保留你的对话记录与调度配置）。'
+                        : '当前版本无需更新。',
+                    style: const TextStyle(fontSize: 13),
+                  ),
                 ] else
                   Text('检查更新失败：${snapshot.error}'),
+                if (_applying || _progress != null) ...[
+                  const SizedBox(height: 12),
+                  LinearProgressIndicator(
+                    value: (_progress != null && _progress!.percent > 0)
+                        ? (_progress!.percent / 100.0).clamp(0.0, 1.0)
+                        : null,
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    _progress?.message ?? '正在更新…',
+                    style: const TextStyle(fontSize: 12, color: Color(0xFF91E6DF)),
+                  ),
+                ],
+                if (_applyError != null) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    '软件内更新失败：$_applyError',
+                    style: const TextStyle(fontSize: 12, color: Colors.orangeAccent),
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    '可点击「一键下载并更新」重试，或点击「打开发布页」手动下载。',
+                    style: TextStyle(fontSize: 11.5, color: Colors.white60),
+                  ),
+                ],
                 if (_releasePageUnavailable) ...[
                   const SizedBox(height: 12),
                   const Text('无法打开浏览器，请复制发布页地址：'),
-                  const SelectableText(_botReleases),
+                  const SelectableText(kBotReleasesUrl),
                 ],
               ],
             ),
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(context),
+              onPressed: _applying ? null : () => Navigator.pop(context),
               child: const Text('关闭'),
             ),
             TextButton(
-              onPressed: checking
+              onPressed: (checking || _applying)
                   ? null
-                  : () => setState(() => _check = checkBotUpdate()),
+                  : () => setState(() {
+                        _applyError = null;
+                        _progress = null;
+                        _check = _runCheck();
+                      }),
               child: const Text('重新检查'),
             ),
-            FilledButton(
-              onPressed: _openReleasePage,
-              child: const Text('打开发布页'),
-            ),
+            if (info != null && info.hasUpdate)
+              TextButton(
+                onPressed: _applying ? null : _openReleasePage,
+                child: const Text('打开发布页'),
+              )
+            else
+              FilledButton(
+                onPressed: _applying ? null : _openReleasePage,
+                child: const Text('打开发布页'),
+              ),
+            if (info != null && info.hasUpdate)
+              FilledButton.icon(
+                onPressed: canSelfUpdate ? () => _startInAppUpdate(info) : null,
+                icon: const Icon(Icons.system_update_alt, size: 16),
+                label: Text(_applying ? '更新中…' : '一键下载并更新'),
+              ),
           ],
         );
       },
