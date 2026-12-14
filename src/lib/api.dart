@@ -25,7 +25,14 @@ class BotApi {
             : defaultControlBaseFor(base);
   final HttpClient client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
 
-  Future<Map<String, dynamic>> request(String path, [Map<String, dynamic>? data]) async {
+  Future<Map<String, dynamic>> request(String path, [Map<String, dynamic>? data]) =>
+      requestWithTimeout(path, data, const Duration(minutes: 3));
+
+  Future<Map<String, dynamic>> requestWithTimeout(
+    String path,
+    Map<String, dynamic>? data,
+    Duration timeout,
+  ) async {
     if (path == '/game/tasks') path = Uri.parse(controlBase).resolve('/tomoe-ai/tasks').toString();
     if (path == '/game/status') path = Uri.parse(controlBase).resolve('/tomoe-ai/runs').toString();
     if (path == '/game/run' && data != null) {
@@ -46,8 +53,8 @@ class BotApi {
       req.headers.contentType = ContentType.json;
       req.write(jsonEncode(data));
     }
-    final response = await req.close().timeout(const Duration(minutes: 3));
-    final text = await utf8.decoder.bind(response).join().timeout(const Duration(minutes: 3));
+    final response = await req.close().timeout(timeout);
+    final text = await utf8.decoder.bind(response).join().timeout(timeout);
     final decoded = decodeChatTransport(text);
     if (response.statusCode >= 400 || decoded['ok'] == false) {
       throw HttpException('HTTP ${response.statusCode}: $text');
@@ -621,6 +628,14 @@ class BotApi {
         if (manifestUrl != null && manifestUrl.trim().isNotEmpty) 'manifest_url': manifestUrl.trim(),
       });
 
+  Future<Map<String, dynamic>> applyUpdateAsync({required bool confirm, String? manifestUrl}) =>
+      control('update/apply-async', <String, dynamic>{
+        'confirm': confirm,
+        if (manifestUrl != null && manifestUrl.trim().isNotEmpty) 'manifest_url': manifestUrl.trim(),
+      });
+
+  Future<Map<String, dynamic>> updateProgress() => control('update/progress');
+
   Future<Map<String, dynamic>> rollbackUpdate() => control('update/rollback', <String, dynamic>{});
 
   // --- 多开模拟器探测与自动拉起（MuMu / 雷电 / 通用 ADB + 阴阳师游戏）---
@@ -775,9 +790,18 @@ class BotApi {
     }
   }
 
-  Future<Map<String, dynamic>> control(String path, [Map<String, dynamic>? body]) =>
-      request(Uri.parse(controlBase).resolve('/tomoe-ai/$path').toString(), body)
-          .timeout(const Duration(seconds: 120));
+  Future<Map<String, dynamic>> control(String path, [Map<String, dynamic>? body]) {
+    if (path == 'update/apply') {
+      const longTimeout = Duration(minutes: 15);
+      return requestWithTimeout(
+        Uri.parse(controlBase).resolve('/tomoe-ai/$path').toString(),
+        body,
+        longTimeout,
+      ).timeout(longTimeout);
+    }
+    return request(Uri.parse(controlBase).resolve('/tomoe-ai/$path').toString(), body)
+        .timeout(const Duration(seconds: 120));
+  }
 
   void close() => client.close(force: true);
 }

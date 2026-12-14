@@ -8,6 +8,10 @@ import 'conversation_scene.dart';
 import 'llm_settings_dialog.dart';
 import 'task_presentation.dart';
 
+const String kDefaultTomoeHubUrl = 'https://tomoe-ai-hub.tomoe-ai.workers.dev';
+const String kDefaultTomoeManifestUrl =
+    'https://github.com/tomoe1-1/tomoe-ai/releases/latest/download/latest.json';
+
 /// Auto-learning & Hybrid Execution workbench aligned with tomoe-ai stages 1-6.
 /// Lazy-loaded only when [active] becomes true so offline startup tests make no extra calls.
 class LearningPanel extends StatefulWidget {
@@ -69,10 +73,11 @@ class LearningPanelState extends State<LearningPanel> {
   Map<String, dynamic>? contribPreview;
   Map<String, dynamic> updateStatusData = {};
   Map<String, dynamic>? updateCheckResult;
+  Map<String, dynamic>? updateProgressData;
   bool contribBusy = false;
   bool updateBusy = false;
-  final hubUrlCtrl = TextEditingController();
-  final manifestUrlCtrl = TextEditingController();
+  final hubUrlCtrl = TextEditingController(text: kDefaultTomoeHubUrl);
+  final manifestUrlCtrl = TextEditingController(text: kDefaultTomoeManifestUrl);
   final uploadKeyCtrl = TextEditingController();
 
   void openSection(int index) {
@@ -176,11 +181,11 @@ class LearningPanelState extends State<LearningPanel> {
     }
   }
 
-  Future<void> refreshAll() async {
+  Future<void> refreshAll({bool preserveNotice = false}) async {
     if (loading) return;
     setState(() {
       loading = true;
-      notice = '';
+      if (!preserveNotice) notice = '';
     });
     try {
       final results = await Future.wait([
@@ -237,11 +242,18 @@ class LearningPanelState extends State<LearningPanel> {
           if (recWeak.isNotEmpty) distillTasksCtrl.text = recWeak.join(', ');
         }
         final cCfg = contribData['config'] is Map ? Map<String, dynamic>.from(contribData['config']) : const <String, dynamic>{};
-        if (hubUrlCtrl.text.isEmpty && '${cCfg['hub_url'] ?? ''}'.isNotEmpty) {
-          hubUrlCtrl.text = '${cCfg['hub_url']}';
+        final srvHub = '${cCfg['hub_url'] ?? ''}'.trim();
+        final srvManifest = '${cCfg['update_manifest_url'] ?? ''}'.trim();
+        if (srvHub.isNotEmpty && (hubUrlCtrl.text.trim().isEmpty || hubUrlCtrl.text.trim() == kDefaultTomoeHubUrl)) {
+          hubUrlCtrl.text = srvHub;
+        } else if (hubUrlCtrl.text.trim().isEmpty) {
+          hubUrlCtrl.text = kDefaultTomoeHubUrl;
         }
-        if (manifestUrlCtrl.text.isEmpty && '${cCfg['update_manifest_url'] ?? ''}'.isNotEmpty) {
-          manifestUrlCtrl.text = '${cCfg['update_manifest_url']}';
+        if (srvManifest.isNotEmpty &&
+            (manifestUrlCtrl.text.trim().isEmpty || manifestUrlCtrl.text.trim() == kDefaultTomoeManifestUrl)) {
+          manifestUrlCtrl.text = srvManifest;
+        } else if (manifestUrlCtrl.text.trim().isEmpty) {
+          manifestUrlCtrl.text = kDefaultTomoeManifestUrl;
         }
         if (uploadKeyCtrl.text.isEmpty && '${cCfg['upload_key'] ?? ''}'.isNotEmpty) {
           uploadKeyCtrl.text = '${cCfg['upload_key']}';
@@ -1778,7 +1790,7 @@ class LearningPanelState extends State<LearningPanel> {
       );
       if (!mounted) return;
       setState(() => notice = '${res['message'] ?? '已保存协同优化设置'}');
-      await refreshAll();
+      await refreshAll(preserveNotice: true);
     } catch (e) {
       if (mounted) setState(() => notice = '保存协同设置失败：$e');
     } finally {
@@ -1804,10 +1816,38 @@ class LearningPanelState extends State<LearningPanel> {
     }
   }
 
+  Future<void> _ensureDefaultEndpointsOnBackend() async {
+    final cCfg = contribData['config'] is Map ? Map<String, dynamic>.from(contribData['config']) : const <String, dynamic>{};
+    final srvHub = '${cCfg['hub_url'] ?? ''}'.trim();
+    final srvManifest = '${cCfg['update_manifest_url'] ?? ''}'.trim();
+    final effHub = hubUrlCtrl.text.trim().isNotEmpty ? hubUrlCtrl.text.trim() : kDefaultTomoeHubUrl;
+    final effManifest = manifestUrlCtrl.text.trim().isNotEmpty ? manifestUrlCtrl.text.trim() : kDefaultTomoeManifestUrl;
+    if (hubUrlCtrl.text.trim().isEmpty) hubUrlCtrl.text = effHub;
+    if (manifestUrlCtrl.text.trim().isEmpty) manifestUrlCtrl.text = effManifest;
+    if (srvHub.isEmpty || srvManifest.isEmpty) {
+      try {
+        await widget.api.setContributionConfig(
+          hubUrl: srvHub.isEmpty ? effHub : null,
+          updateManifestUrl: srvManifest.isEmpty ? effManifest : null,
+          consentSource: 'tomoe_bot_default_endpoint',
+        );
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _restoreDefaultEndpoints() async {
+    hubUrlCtrl.text = kDefaultTomoeHubUrl;
+    manifestUrlCtrl.text = kDefaultTomoeManifestUrl;
+    await _saveContribution(saveEndpoints: true);
+  }
+
   Future<void> _syncContributionNow({bool exportOnly = false}) async {
     if (contribBusy) return;
     setState(() => contribBusy = true);
     try {
+      if (!exportOnly) {
+        await _ensureDefaultEndpointsOnBackend();
+      }
       final res = await widget.api.contributionSync(exportOnly: exportOnly);
       if (!mounted) return;
       setState(() {
@@ -1815,7 +1855,7 @@ class LearningPanelState extends State<LearningPanel> {
             ? '${res['message']}'
             : '协同同步完成（${res['status']}）：已上传 ${res['uploaded_files'] ?? 0} 个文件';
       });
-      await refreshAll();
+      await refreshAll(preserveNotice: true);
     } catch (e) {
       if (mounted) setState(() => notice = '同步未完成：$e');
     } finally {
@@ -1827,8 +1867,10 @@ class LearningPanelState extends State<LearningPanel> {
     if (updateBusy) return;
     setState(() => updateBusy = true);
     try {
+      await _ensureDefaultEndpointsOnBackend();
       final explicitUrl = manifestUrlCtrl.text.trim();
-      final res = await widget.api.checkUpdate(manifestUrl: explicitUrl.isNotEmpty ? explicitUrl : null);
+      final useExplicit = explicitUrl.isNotEmpty && explicitUrl != kDefaultTomoeManifestUrl;
+      final res = await widget.api.checkUpdate(manifestUrl: useExplicit ? explicitUrl : null);
       if (!mounted) return;
       final hasUp = res['has_update'] == true;
       final latest = res['latest'] is Map ? Map<String, dynamic>.from(res['latest']) : null;
@@ -1865,22 +1907,79 @@ class LearningPanelState extends State<LearningPanel> {
       ),
     );
     if (ok != true || !mounted) return;
-    setState(() => updateBusy = true);
+    setState(() {
+      updateBusy = true;
+      updateProgressData = {'running': true, 'stage': 'starting', 'percent': 0.0, 'message': '正在连接官方更新源…'};
+      notice = '正在准备下载官方更新…';
+    });
     try {
+      await _ensureDefaultEndpointsOnBackend();
       final explicitUrl = manifestUrlCtrl.text.trim();
-      final res = await widget.api.applyUpdate(
-        confirm: true,
-        manifestUrl: explicitUrl.isNotEmpty ? explicitUrl : null,
-      );
+      final useExplicit = explicitUrl.isNotEmpty && explicitUrl != kDefaultTomoeManifestUrl;
+      Map<String, dynamic> res;
+      bool usedAsync = false;
+      try {
+        final asyncRes = await widget.api.applyUpdateAsync(
+          confirm: true,
+          manifestUrl: useExplicit ? explicitUrl : null,
+        );
+        usedAsync = asyncRes['started'] == true || asyncRes['already_running'] == true;
+      } catch (e) {
+        final msg = '$e';
+        if (!msg.contains('HTTP 404') && !msg.contains('HTTP 405')) rethrow;
+      }
+      if (usedAsync) {
+        final deadline = DateTime.now().add(const Duration(minutes: 15));
+        Map<String, dynamic>? finalResult;
+        while (DateTime.now().isBefore(deadline)) {
+          await Future.delayed(const Duration(milliseconds: 800));
+          if (!mounted) return;
+          final prog = await widget.api.updateProgress();
+          if (!mounted) return;
+          final stage = '${prog['stage'] ?? ''}';
+          final running = prog['running'] == true;
+          setState(() {
+            updateProgressData = prog;
+            if ('${prog['message'] ?? ''}'.trim().isNotEmpty) {
+              notice = '${prog['message']}';
+            }
+          });
+          if (!running && stage == 'done') {
+            finalResult = prog['result'] is Map ? Map<String, dynamic>.from(prog['result']) : <String, dynamic>{};
+            break;
+          }
+          if (!running && stage == 'error') {
+            throw Exception('${prog['error'] ?? prog['message'] ?? '更新失败'}');
+          }
+        }
+        if (finalResult == null) {
+          throw TimeoutException('拉取更新超过 15 分钟仍未完成，请检查网络或代理后重试');
+        }
+        res = finalResult;
+      } else {
+        if (mounted) {
+          setState(() => notice = '正在下载并校验官方更新包（旧版后端同步模式，请稍候）…');
+        }
+        res = await widget.api.applyUpdate(
+          confirm: true,
+          manifestUrl: useExplicit ? explicitUrl : null,
+        );
+      }
       if (!mounted) return;
       final restart = res['restart_required'] == true;
       setState(() {
+        updateProgressData = null;
         notice = '已更新至 v${res['updated_to']}：即时生效 ${res['updated_live_count'] ?? 0} 项'
-            '${restart ? '，待重启切换 ${res['staged_restart_count'] ?? 0} 项（重启 Tomoe Bot 后完成）' : '（热更新已生效）'}';
+            '${restart ? '，待重启切换 ${res['staged_restart_count'] ?? 0} 项（重启 Tomoe AI 后完成）' : '（更新已写入，建议点击顶部「重启 Tomoe AI」立即加载最新引擎）'}';
       });
-      await refreshAll();
+      await refreshAll(preserveNotice: true);
     } catch (e) {
-      if (mounted) setState(() => notice = '应用更新失败：$e');
+      if (mounted) {
+        setState(() {
+          updateProgressData = null;
+          notice = '应用更新失败：$e';
+        });
+      }
     } finally {
       if (mounted) setState(() => updateBusy = false);
     }
@@ -1905,7 +2004,7 @@ class LearningPanelState extends State<LearningPanel> {
       final res = await widget.api.rollbackUpdate();
       if (!mounted) return;
       setState(() => notice = '回滚成功：已恢复 ${res['restored_files'] ?? 0} 个文件（版本 ${res['version'] ?? res['restored_from']}）');
-      await refreshAll();
+      await refreshAll(preserveNotice: true);
     } catch (e) {
       if (mounted) setState(() => notice = '回滚失败：$e');
     } finally {
@@ -2037,7 +2136,7 @@ class LearningPanelState extends State<LearningPanel> {
                         controller: hubUrlCtrl,
                         decoration: const InputDecoration(
                           labelText: '仓库中转与更新服务地址（Hub URL）',
-                          hintText: '例如 https://your-hub.example.com:22290',
+                          hintText: kDefaultTomoeHubUrl,
                           filled: true,
                           fillColor: Color(0x14FFFFFF),
                           isDense: true,
@@ -2063,14 +2162,19 @@ class LearningPanelState extends State<LearningPanel> {
                       onPressed: contribBusy ? null : () => _saveContribution(saveEndpoints: true),
                       child: const Text('保存地址'),
                     ),
+                    const SizedBox(width: 8),
+                    TextButton(
+                      onPressed: contribBusy ? null : _restoreDefaultEndpoints,
+                      child: const Text('恢复默认'),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 8),
                 TextField(
                   controller: manifestUrlCtrl,
                   decoration: const InputDecoration(
-                    labelText: '可选静态更新清单地址（update_manifest_url，如 GitHub latest.json）',
-                    hintText: '留空时自动使用上方 Hub URL 的 /api/v1/releases/latest',
+                    labelText: '可选静态更新清单地址（update_manifest_url，默认 GitHub latest.json）',
+                    hintText: kDefaultTomoeManifestUrl,
                     filled: true,
                     fillColor: Color(0x14FFFFFF),
                     isDense: true,
@@ -2221,6 +2325,19 @@ class LearningPanelState extends State<LearningPanel> {
                       ),
                   ],
                 ),
+                if (updateProgressData != null && updateProgressData!['running'] == true) ...[
+                  const SizedBox(height: 12),
+                  LinearProgressIndicator(
+                    value: ((updateProgressData!['percent'] as num?) ?? 0) > 0
+                        ? (((updateProgressData!['percent'] as num).toDouble()) / 100.0).clamp(0.0, 1.0)
+                        : null,
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '${updateProgressData!['message'] ?? '正在下载并应用官方更新…'}',
+                    style: const TextStyle(fontSize: 12, color: Color(0xFF91E6DF)),
+                  ),
+                ],
                 if (latest != null) ...[
                   const Divider(height: 18),
                   Text(
