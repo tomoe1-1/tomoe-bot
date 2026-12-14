@@ -10,6 +10,7 @@ src/windows/flutter/ephemeral/
 
 # Runtime binaries, packages, backups & local user state
 dist/
+dist_ci/
 backups/
 *.exe
 *.dll

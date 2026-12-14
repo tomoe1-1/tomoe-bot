@@ -1,0 +1,111 @@
+name: Build and Publish Tomoe Bot Windows Release
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "src/**"
+      - "scripts/**"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional version override (e.g. 0.7.5+33). Leave empty to auto-detect/bump."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tomoe-bot-windows-release
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.actor != 'github-actions[bot]' &&
+       !contains(github.event.head_commit.message, '[skip ci]') &&
+       !contains(github.event.head_commit.message, '[skip release]'))
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Resolve version (auto-bump if current pubspec tag already published)
+        id: ver
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python scripts/ci_package_bot.py `
+            --resolve-version `
+            --override-version "${{ inputs.version }}" `
+            --out-dir dist_ci `
+            --github-output "$env:GITHUB_OUTPUT"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Run Flutter tests
+        working-directory: src
+        shell: pwsh
+        run: |
+          flutter pub get
+          flutter test
+
+      - name: Build Windows x64 Release
+        working-directory: src
+        shell: pwsh
+        run: flutter build windows --release
+
+      - name: Package Windows zip & manifest.json
+        shell: pwsh
+        run: |
+          python scripts/ci_package_bot.py --version "${{ steps.ver.outputs.version }}" --out-dir dist_ci
+          python scripts/ci_package_bot.py --write-release-body --out-dir dist_ci
+
+      - name: Publish GitHub Release ${{ steps.ver.outputs.tag }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.ver.outputs.tag }}"
+          $ver = "${{ steps.ver.outputs.version }}"
+          $zipPath = "dist_ci/tomoe-bot-${ver}-win64.zip"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag dist_ci/manifest.json $zipPath --clobber
+            gh release edit $tag --title "Tomoe Bot $tag（Windows x64）" --notes-file dist_ci/release_body.md --latest
+          } else {
+            gh release create $tag dist_ci/manifest.json $zipPath `
+              --target main `
+              --title "Tomoe Bot $tag（Windows x64）" `
+              --notes-file dist_ci/release_body.md `
+              --latest
+          }
+
+      - name: Commit auto-bumped version files back to main
+        if: steps.ver.outputs.auto_bumped == 'true'
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add src/pubspec.yaml scripts/deploy.ps1 DEPLOY.md README.md
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) {
+            git commit -m "chore(release): bump tomoe-bot to v${{ steps.ver.outputs.version }} [skip ci]"
+            git pull --rebase origin main
+            git push origin main
+          }
