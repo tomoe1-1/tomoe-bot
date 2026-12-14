@@ -875,6 +875,8 @@ class OasxSchedulerController extends ChangeNotifier {
     final cu = (stats['exp_scrolls_current'] as num?)?.toInt();
     final tot = (stats['exp_scrolls_total'] as num?)?.toInt();
     final ratioText = (cu != null && tot != null && tot > 0) ? ' $cu/$tot' : '';
+    final expProg = formatExplorationProgress(stats);
+    final progPrefix = expProg.isNotEmpty ? '$expProg · ' : '';
 
     cfg.nextRun = target;
     cfg.lastSyncedRunId = runId;
@@ -886,13 +888,13 @@ class OasxSchedulerController extends ChangeNotifier {
     final alreadyTriggeredAfterYield =
         latestTriggerFinished != null && !latestTriggerFinished.isBefore(refTime);
     if (rrCfg.enabled) {
-      cfg.scheduleHint = '突破券$ratioText达上限让路 · 已提前${chineseTaskName(triggerTask)}';
+      cfg.scheduleHint = '${progPrefix}突破券$ratioText达上限让路 · 已提前${chineseTaskName(triggerTask)}';
       if (yieldStillActive && !alreadyTriggeredAfterYield && rrCfg.nextRun.isAfter(refTime)) {
         rrCfg.nextRun = refTime;
         rrCfg.scheduleHint = '探索突破券$ratioText满 · 优先清票';
       }
     } else {
-      cfg.scheduleHint = '突破券$ratioText达上限暂停（${chineseTaskName(triggerTask)}未启用）';
+      cfg.scheduleHint = '${progPrefix}突破券$ratioText达上限暂停（${chineseTaskName(triggerTask)}未启用）';
     }
     return true;
   }
@@ -1561,7 +1563,11 @@ class OasxSchedulerController extends ChangeNotifier {
           'secret_already_cleared',
         };
         final explicitIncomplete = stats['task_completed'] == false &&
-            !benignNoCompletionReasons.contains(lowReason);
+            (!benignNoCompletionReasons.contains(lowReason) || tracked.taskId == 'Exploration');
+        final explorationTargetShort = tracked.taskId == 'Exploration' &&
+            (isExplorationTargetShort(stats, rawReason) ||
+                lowReason == 'battle_settled' ||
+                lowReason == 'no_actionable_target_left');
         final hasFreshDynamic = cfg.lastSyncedRunId == tracked.runId && cfg.nextRun.isAfter(ref);
         final missingKekkaiDuration = tracked.taskId == 'KekkaiActivation' &&
             rawReason == 'already_activated' &&
@@ -1570,7 +1576,9 @@ class OasxSchedulerController extends ChangeNotifier {
             lowReason == 'exploration_scrolls_threshold';
         final incomplete = isUnconfirmedOrFailureReason(rawReason) ||
             explicitIncomplete ||
+            explorationTargetShort ||
             missingKekkaiDuration;
+        final expProg = tracked.taskId == 'Exploration' ? formatExplorationProgress(stats) : '';
         if (!hasFreshDynamic &&
             tracked.taskId != 'KekkaiActivation' &&
             tracked.taskId != 'KekkaiUtilize' &&
@@ -1590,20 +1598,30 @@ class OasxSchedulerController extends ChangeNotifier {
                 ? '${stats['trigger_task']}'.trim()
                 : 'RealmRaid';
             final triggerEnabled = p.configFor(triggerTask, now: ref).enabled;
+            final progPrefix = expProg.isNotEmpty ? '$expProg，' : '';
             lastDispatchNotice[prof] = triggerEnabled
-                ? '${chineseTaskName(tracked.taskId)} 暂停让路（突破券已满，已优先排入${chineseTaskName(triggerTask)}），下次 ${formatOasxShortNextTime(cfg.nextRun, now: ref)}'
-                : '${chineseTaskName(tracked.taskId)} 未完成（突破券已达上限，${chineseTaskName(triggerTask)}未启用），下次重试 ${formatOasxShortNextTime(cfg.nextRun, now: ref)}';
+                ? '${chineseTaskName(tracked.taskId)} 暂停让路（$progPrefix突破券已满，已优先排入${chineseTaskName(triggerTask)}），下次 ${formatOasxShortNextTime(cfg.nextRun, now: ref)}'
+                : '${chineseTaskName(tracked.taskId)} 未完成（$progPrefix突破券已达上限，${chineseTaskName(triggerTask)}未启用），下次重试 ${formatOasxShortNextTime(cfg.nextRun, now: ref)}';
           } else {
-            final cnReason = missingKekkaiDuration ? '未读到结界卡剩余时长' : terminalReasonLabel(rawReason);
+            final cnReason = missingKekkaiDuration
+                ? '未读到结界卡剩余时长'
+                : (explorationTargetShort && lowReason == 'exploration_limit_reached'
+                    ? '未打满目标只数'
+                    : terminalReasonLabel(rawReason));
+            final parts = <String>[
+              if (expProg.isNotEmpty) expProg,
+              if (cnReason.isNotEmpty) cnReason,
+            ];
             lastDispatchNotice[prof] =
-                '${chineseTaskName(tracked.taskId)} 未完成${cnReason.isNotEmpty ? '（$cnReason）' : ''}，下次重试 ${formatOasxShortNextTime(cfg.nextRun, now: ref)}';
+                '${chineseTaskName(tracked.taskId)} 未完成${parts.isNotEmpty ? '（${parts.join(' · ')}）' : ''}，下次重试 ${formatOasxShortNextTime(cfg.nextRun, now: ref)}';
           }
         } else {
           if (!hasFreshDynamic) {
             cfg.nextRun = cfg.computeNextWaitTime(from: ref);
           }
+          final doneProg = expProg.isNotEmpty ? '（$expProg）' : '';
           lastDispatchNotice[prof] =
-              '${chineseTaskName(tracked.taskId)} 已完成，下次 ${formatOasxShortNextTime(cfg.nextRun, now: ref)}';
+              '${chineseTaskName(tracked.taskId)} 已完成$doneProg，下次 ${formatOasxShortNextTime(cfg.nextRun, now: ref)}';
         }
       } else if (st == 'stopped') {
         p.powerEnabled = false;

@@ -3783,8 +3783,18 @@ class _WorkbenchState extends State<Workbench> {
                               final cl = st['cleanup'] is Map ? st['cleanup'] as Map : const {};
                               final yardOk = st['courtyard_verified'] == true ||
                                   (cl['state'] == 'courtyard_observed' && cl['at_courtyard'] == true);
-                              final completed = st['task_completed'] == true;
-                              final rsn = terminalReasonLabel('${st['reason'] ?? r['reason'] ?? ''}');
+                              final rawReason = '${st['reason'] ?? r['reason'] ?? ''}'.trim();
+                              final completed = isRunTaskCompleted(r);
+                              final incomplete = !completed &&
+                                  const ['finished', 'done'].contains('${r['status'] ?? ''}'.trim().toLowerCase()) &&
+                                  (st['task_completed'] == false ||
+                                      isUnconfirmedOrFailureReason(rawReason) ||
+                                      ('${r['task'] ?? ''}' == 'Exploration' &&
+                                          isExplorationTargetShort(st, rawReason)));
+                              final rsn = terminalReasonLabel(rawReason);
+                              final expProg = '${r['task'] ?? ''}' == 'Exploration'
+                                  ? formatExplorationProgress(st)
+                                  : '';
                               final cfgName = '${r['config'] ?? ''}'.trim().isEmpty ? '默认' : '${r['config']}'.trim();
                               return ListTile(
                                 dense: true,
@@ -3813,22 +3823,37 @@ class _WorkbenchState extends State<Workbench> {
                                     ),
                                     child: const Text('已确认完成', style: TextStyle(fontSize: 10, color: Color(0xFF3DDC97))),
                                   ),
-                                ] else if (yardOk) ...[
-                                  const SizedBox(width: 6),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0x225EC8E8),
-                                      borderRadius: BorderRadius.circular(6),
-                                      border: Border.all(color: const Color(0x555EC8E8)),
+                                ] else ...[
+                                  if (incomplete) ...[
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0x28F2C14E),
+                                        borderRadius: BorderRadius.circular(6),
+                                        border: Border.all(color: const Color(0x66F2C14E)),
+                                      ),
+                                      child: const Text('未完成', style: TextStyle(fontSize: 10, color: Color(0xFFF2C14E))),
                                     ),
-                                    child: const Text('已回庭院', style: TextStyle(fontSize: 10, color: kTomoeCyanSoft)),
-                                  ),
+                                  ],
+                                  if (yardOk) ...[
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0x225EC8E8),
+                                        borderRadius: BorderRadius.circular(6),
+                                        border: Border.all(color: const Color(0x555EC8E8)),
+                                      ),
+                                      child: const Text('已回庭院', style: TextStyle(fontSize: 10, color: kTomoeCyanSoft)),
+                                    ),
+                                  ],
                                 ],
                               ],
                             ),
                             subtitle: Text(
                               '状态：${runStatusLabel('${r['status'] ?? ''}')}'
+                              '${expProg.isNotEmpty ? ' · $expProg' : ''}'
                               '${rsn.isNotEmpty ? ' · 结果：$rsn' : ''}'
                               ' · 配置：${r['config'] ?? '—'} · 动作：${st['actions'] ?? 0} 次',
                             ),
@@ -3880,10 +3905,15 @@ String runSummary(Map run) {
   final cl = stats['cleanup'] is Map ? stats['cleanup'] as Map : const {};
   final yardOk = stats['courtyard_verified'] == true ||
       (cl['state'] == 'courtyard_observed' && cl['at_courtyard'] == true);
-  final rsn = terminalReasonLabel('${stats['reason'] ?? run['reason'] ?? ''}');
+  final rawReason = '${stats['reason'] ?? run['reason'] ?? ''}'.trim();
+  final rsn = terminalReasonLabel(rawReason);
+  final expProg = '${run['task'] ?? ''}' == 'Exploration' ? formatExplorationProgress(stats) : '';
+  final completed = isRunTaskCompleted(run);
   final tail = <String>[
+    if (expProg.isNotEmpty) expProg,
     if (rsn.isNotEmpty) '结果：$rsn',
-    if (stats['task_completed'] == true) '已签发完成证明',
+    if (completed) '已签发完成证明',
+    if (!completed && (stats['task_completed'] == false || isUnconfirmedOrFailureReason(rawReason))) '未完成',
     if (yardOk) '已确认返回庭院',
   ];
   return '$name：本次运行已结束（${runStatusLabel('$phase')}），动作 ${stats['actions'] ?? 0} 次'

@@ -304,4 +304,81 @@ void main() {
     ], now: t3.add(const Duration(seconds: 2)));
     expect(ctrl.lastDispatchNotice['tomoe2'], contains('已完成'));
   });
+
+  test('Exploration budget_done or partial monster count never displays completed', () {
+    final ctrl = OasxSchedulerController();
+    final now = DateTime(2026, 12, 9, 13, 30, 0);
+    ctrl.profiles['tomoe2'] = ScriptProfileSchedule.seed('tomoe2', now: now);
+    final expCfg = ctrl.profiles['tomoe2']!.configFor('Exploration', now: now);
+    expCfg.enabled = true;
+    expCfg.successInterval = '01 00:00:00';
+    expCfg.failureInterval = '00 00:15:00';
+
+    // 1. Legacy run with exploration_budget_done + stale task_completed=true at 47/60 -> MUST be incomplete
+    final budgetRun = {
+      'id': '9a8f3fc2',
+      'task': 'Exploration',
+      'config': 'tomoe2',
+      'status': 'finished',
+      'finished': now.millisecondsSinceEpoch / 1000.0,
+      'stats': {
+        'reason': 'exploration_budget_done',
+        'task_completed': true,
+        'exp_battles_settled': 47,
+        'exp_minions_target': 60,
+      },
+    };
+    expect(isUnconfirmedOrFailureReason('exploration_budget_done'), isTrue);
+    expect(isRunTaskCompleted(budgetRun), isFalse);
+    ctrl.recordDispatchedRun('tomoe2', 'Exploration', '9a8f3fc2', now: now);
+    ctrl.reconcileWithRuns([budgetRun], now: now.add(const Duration(seconds: 2)));
+    expect(expCfg.nextRun, now.add(const Duration(minutes: 15)));
+    expect(ctrl.lastDispatchNotice['tomoe2'], contains('未完成'));
+    expect(ctrl.lastDispatchNotice['tomoe2'], contains('47/60'));
+    expect(ctrl.lastDispatchNotice['tomoe2'], isNot(contains('已完成')));
+
+    // 2. Partial exploration_limit_reached (18/60) -> MUST be incomplete
+    final t2 = now.add(const Duration(minutes: 20));
+    final partialRun = {
+      'id': 'exp_short',
+      'task': 'Exploration',
+      'config': 'tomoe2',
+      'status': 'finished',
+      'finished': t2.millisecondsSinceEpoch / 1000.0,
+      'stats': {
+        'reason': 'exploration_limit_reached',
+        'task_completed': true,
+        'exp_battles_settled': 18,
+        'exp_minions_target': 60,
+      },
+    };
+    expect(isRunTaskCompleted(partialRun), isFalse);
+    ctrl.recordDispatchedRun('tomoe2', 'Exploration', 'exp_short', now: t2);
+    ctrl.reconcileWithRuns([partialRun], now: t2.add(const Duration(seconds: 2)));
+    expect(expCfg.nextRun, t2.add(const Duration(minutes: 15)));
+    expect(ctrl.lastDispatchNotice['tomoe2'], contains('未完成'));
+    expect(ctrl.lastDispatchNotice['tomoe2'], contains('18/60'));
+
+    // 3. Full 60/60 exploration_limit_reached -> completed
+    final t3 = t2.add(const Duration(minutes: 30));
+    final okRun = {
+      'id': 'exp_full',
+      'task': 'Exploration',
+      'config': 'tomoe2',
+      'status': 'finished',
+      'finished': t3.millisecondsSinceEpoch / 1000.0,
+      'stats': {
+        'reason': 'exploration_limit_reached',
+        'task_completed': true,
+        'exp_battles_settled': 60,
+        'exp_minions_target': 60,
+      },
+    };
+    expect(isRunTaskCompleted(okRun), isTrue);
+    ctrl.recordDispatchedRun('tomoe2', 'Exploration', 'exp_full', now: t3);
+    ctrl.reconcileWithRuns([okRun], now: t3.add(const Duration(seconds: 2)));
+    expect(ctrl.lastDispatchNotice['tomoe2'], contains('已完成'));
+    expect(ctrl.lastDispatchNotice['tomoe2'], contains('60/60'));
+    expect(expCfg.nextRun.isAfter(t3.add(const Duration(hours: 23))), isTrue);
+  });
 }

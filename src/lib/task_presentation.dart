@@ -139,9 +139,13 @@ String terminalReasonLabel(String? reason) {
     'exploration_scrolls_threshold': '突破券已达上限，暂停探索让路个人突破',
     'exploration_limit_reached': '探索小怪次数已达上限',
     'exploration_time_limit': '探索已达设定时限',
-    'exploration_budget_done': '探索本轮预算已打满',
+    'exploration_budget_done': '达到单轮动作步数上限（未打满目标）',
     'exploration_budget_exhausted': '探索步数耗尽（未发生战斗）',
     'exploration_chapter_not_found': '未找到目标探索章节',
+    'exploration_chapter_mismatch': '探索入口章节不匹配',
+    'exploration_invite_failed': '探索组队邀请失败',
+    'exploration_member_wait_timeout': '探索队员等待超时',
+    'exploration_exit_chapter_failed': '探索退出章节受阻（未打满目标）',
     'target_checked_returned': '目标页已巡检并回庭院',
     'progress': '局部进展',
     'time_budget_courtyard_return': '达到时间预算已安全回庭院',
@@ -177,8 +181,13 @@ bool isUnconfirmedOrFailureReason(String? reason) {
     'wanted_seal_not_found',
     'wanted_budget_courtyard_return',
     'exploration_scrolls_threshold',
+    'exploration_budget_done',
     'exploration_budget_exhausted',
     'exploration_chapter_not_found',
+    'exploration_chapter_mismatch',
+    'exploration_invite_failed',
+    'exploration_member_wait_timeout',
+    'exploration_exit_chapter_failed',
     'time_budget_courtyard_return',
     'no_card_available',
     'no_cards',
@@ -198,6 +207,43 @@ bool isUnconfirmedOrFailureReason(String? reason) {
     'incomplete',
   ];
   return bad.any((k) => low.contains(k));
+}
+
+bool isExplorationTargetShort(Map stats, String? reason) {
+  final target = (stats['exp_minions_target'] as num?)?.toInt();
+  final settled = (stats['exp_battles_settled'] as num?)?.toInt();
+  if (target == null || target <= 0 || settled == null) return false;
+  final low = (reason ?? '').trim().toLowerCase();
+  if (low == 'exploration_time_limit') return false;
+  return settled < target;
+}
+
+bool isRunTaskCompleted(Map run) {
+  final st = run['stats'] is Map ? run['stats'] as Map : const {};
+  if (st['task_completed'] != true) return false;
+  final rawReason = '${st['reason'] ?? run['reason'] ?? ''}'.trim();
+  final lowReason = rawReason.toLowerCase();
+  if (isUnconfirmedOrFailureReason(rawReason)) return false;
+  final taskId = '${run['task'] ?? ''}'.trim();
+  if (taskId == 'Exploration') {
+    if (lowReason == 'battle_settled' || lowReason == 'no_actionable_target_left') {
+      return false;
+    }
+    if (isExplorationTargetShort(st, rawReason)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+String formatExplorationProgress(Map stats) {
+  final settled = (stats['exp_battles_settled'] as num?)?.toInt();
+  if (settled == null) return '';
+  final target = (stats['exp_minions_target'] as num?)?.toInt();
+  if (target != null && target > 0) {
+    return '已打 $settled/$target 只';
+  }
+  return '已打 $settled 只';
 }
 
 String depthLabel(String? depth) {
